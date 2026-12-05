@@ -1,0 +1,763 @@
+package com.fgradio.app
+
+import android.Manifest
+import android.app.Activity
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.ColorStateList
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.media.audiofx.Visualizer
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.OpenableColumns
+import android.text.InputType
+import android.text.TextUtils
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.widget.BaseAdapter
+import android.widget.EditText
+import android.widget.HorizontalScrollView
+import android.widget.LinearLayout
+import android.widget.ListView
+import android.widget.SeekBar
+import android.widget.TextView
+import android.widget.Toast
+import androidx.core.content.ContextCompat
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import kotlin.math.hypot
+import kotlin.math.pow
+
+class MainActivity : Activity() {
+
+    private val ui = Handler(Looper.getMainLooper())
+    private var controller: MediaController? = null
+    private lateinit var th: Theme
+    private lateinit var prefs: android.content.SharedPreferences
+
+    // data
+    private var tab = 0 // 0 radio, 1 favoritas, 2 mp3, 3 urls
+    private var radio = mutableListOf<Station>()
+    private var favs = mutableListOf<Station>()
+    private var files = mutableListOf<Station>()
+    private var urls = mutableListOf<Station>()
+    private var cc = "US"
+    private var loading = false
+    private var dirty = false
+
+    // views
+    private lateinit var time: TextView
+    private lateinit var song: TextView
+    private val vizViews = ArrayList<VisualizerView>()
+    private var car: android.app.Dialog? = null
+    private var carSong: TextView? = null
+    private var carStation: TextView? = null
+    private var carPlay: TextView? = null
+    private var carClock: TextView? = null
+    private lateinit var clock: TextView
+    private lateinit var eqPane: LinearLayout
+    private val clockFmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+    private var presetIdx = -1
+    private lateinit var marq: TextView
+    private lateinit var stateTv: TextView
+    private lateinit var viz: VisualizerView
+    private lateinit var seek: SeekBar
+    private lateinit var playBtn: TextView
+    private lateinit var tabViews: List<TextView>
+    private lateinit var searchRow: LinearLayout
+    private lateinit var chipsScroll: HorizontalScrollView
+    private lateinit var chipsRow: LinearLayout
+    private lateinit var urlForm: LinearLayout
+    private lateinit var addRow: LinearLayout
+    private lateinit var msg: TextView
+    private lateinit var listView: ListView
+    private lateinit var search: EditText
+    private lateinit var refreshBtn: TextView
+    private lateinit var uname: EditText
+    private lateinit var uurl: EditText
+    private val adapter = StationAdapter()
+
+    private var visualizer: Visualizer? = null
+    private var vizSession = 0
+
+    private val REQ_PICK = 4711
+
+    private fun dp(v: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
+    private fun bg(color: Int, radius: Int = 10, stroke: Int = 0, strokeW: Int = 1) = GradientDrawable().apply {
+        setColor(color); cornerRadius = dp(radius).toFloat(); if (stroke != 0) setStroke(dp(strokeW), stroke)
+    }
+
+    private fun shown(): List<Station> = when (tab) { 0 -> radio; 1 -> favs; 2 -> files; else -> urls }
+
+    // ------------------------------------------------------------------ lifecycle
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        prefs = getSharedPreferences("fg", Context.MODE_PRIVATE)
+        th = THEMES[prefs.getInt("theme", 0).coerceIn(0, THEMES.size - 1)]
+        cc = prefs.getString("cc", "US") ?: "US"
+        favs = load("favs"); files = load("files"); urls = load("urls")
+
+        buildUi()
+        askPermissions()
+        connect()
+        loadStations()
+        ui.post(ticker)
+    }
+
+    override fun onDestroy() {
+        ui.removeCallbacksAndMessages(null)
+        releaseViz()
+        controller?.release()
+        controller = null
+        super.onDestroy()
+    }
+
+    // Back = send to background; the service keeps playing.
+    @Suppress("OVERRIDE_DEPRECATION")
+    override fun onBackPressed() {
+        moveTaskToBack(true)
+    }
+
+    private fun askPermissions() {
+        val need = ArrayList<String>()
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) need.add(Manifest.permission.POST_NOTIFICATIONS)
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            need.add(Manifest.permission.RECORD_AUDIO) // only for the spectrum visualizer
+        }
+        if (need.isNotEmpty()) requestPermissions(need.toTypedArray(), 1)
+    }
+
+    // ------------------------------------------------------------------ player connection
+    private fun connect() {
+        val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
+        val f = MediaController.Builder(this, token).buildAsync()
+        f.addListener({
+            try {
+                val c = f.get()
+                controller = c
+                c.repeatMode = Player.REPEAT_MODE_ALL
+                c.addListener(playerListener)
+                refreshPlayerUi()
+            } catch (e: Exception) {
+                setStatus("ERROR: no pude conectar con el reproductor")
+            }
+        }, ContextCompat.getMainExecutor(this))
+    }
+
+    private val playerListener = object : Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) = refreshPlayerUi()
+        override fun onPlaybackStateChanged(playbackState: Int) = refreshPlayerUi()
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = refreshPlayerUi()
+        override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) = refreshPlayerUi()
+        override fun onPlayerError(error: PlaybackException) {
+            setStatus("RECONECTANDO…")
+        }
+    }
+
+    private fun setStatus(s: String) { stateTv.text = s }
+
+    private fun refreshPlayerUi() {
+        val c = controller ?: return
+        playBtn.text = if (c.playWhenReady && c.playbackState != Player.STATE_IDLE && c.playbackState != Player.STATE_ENDED) "⏸" else "▶"
+        for (v in vizViews) v.playing = c.isPlaying
+        val item = c.currentMediaItem
+        val station = item?.mediaMetadata?.title?.toString() ?: ""
+        val now = c.mediaMetadata.title?.toString() ?: ""
+        val songText = if (now.isNotEmpty() && now != station) now else ""
+        val stationText = if (station.isEmpty()) "FGRADIO — busca una estación o abre tus MP3" else station
+        if (marq.text.toString() != stationText) marq.text = stationText
+        song.text = songText
+        song.visibility = if (songText.isEmpty()) View.GONE else View.VISIBLE
+        carSong?.text = if (songText.isNotEmpty()) songText else if (station.isNotEmpty()) station else "FGRADIO"
+        carStation?.text = if (songText.isNotEmpty()) station else ""
+        carPlay?.text = playBtn.text
+        setStatus(
+            when (c.playbackState) {
+                Player.STATE_BUFFERING -> if (c.playWhenReady) "CARGANDO…" else "PAUSA"
+                Player.STATE_READY -> if (c.playWhenReady) "● REPRODUCIENDO" else "PAUSA"
+                else -> if (item == null) "DETENIDO" else if (c.playWhenReady) "RECONECTANDO…" else "DETENIDO"
+            }
+        )
+        adapter.notifyDataSetChanged()
+    }
+
+    private fun fmt(ms: Long): String {
+        val s = (ms / 1000).coerceAtLeast(0)
+        return "%02d:%02d".format(s / 60, s % 60)
+    }
+
+    private val ticker = object : Runnable {
+        override fun run() {
+            val c = controller
+            if (c != null) {
+                val uri = c.currentMediaItem?.localConfiguration?.uri
+                val streaming = uri != null && (uri.scheme == "http" || uri.scheme == "https")
+                val dur = c.duration
+                if (uri == null) time.text = "00:00"
+                else if (streaming && (dur == C.TIME_UNSET || c.isCurrentMediaItemLive)) time.text = "LIVE"
+                else time.text = fmt(c.currentPosition)
+                val seekable = !streaming && dur != C.TIME_UNSET && dur > 0
+                seek.visibility = if (seekable) View.VISIBLE else View.GONE
+                if (seekable && !seeking) seek.progress = (c.currentPosition * 1000 / dur).toInt()
+            }
+            clock.text = clockFmt.format(Date())
+            carClock?.text = clock.text
+            ensureViz()
+            ui.postDelayed(this, 500)
+        }
+    }
+    private var seeking = false
+
+    // ------------------------------------------------------------------ visualizer (real FFT)
+    private fun ensureViz() {
+        val sid = PlaybackService.audioSessionId
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
+        if (sid == 0 || (visualizer != null && vizSession == sid)) return
+        releaseViz()
+        try {
+            val v = Visualizer(sid)
+            v.captureSize = Visualizer.getCaptureSizeRange()[1]
+            v.setDataCaptureListener(object : Visualizer.OnDataCaptureListener {
+                override fun onWaveFormDataCapture(vis: Visualizer?, waveform: ByteArray?, samplingRate: Int) {}
+                override fun onFftDataCapture(vis: Visualizer?, fft: ByteArray?, samplingRate: Int) {
+                    if (fft == null) return
+                    val bins = fft.size / 2
+                    val out = FloatArray(64)
+                    for (i in 0 until 64) {
+                        val a = ((i / 64f).pow(1.6f) * 110).toInt() + 1
+                        val b = ((((i + 1) / 64f).pow(1.6f)) * 110).toInt() + 2
+                        var m = 0f
+                        var k = a
+                        while (k < b && k < bins) {
+                            val re = fft[2 * k].toFloat(); val im = fft[2 * k + 1].toFloat()
+                            m = maxOf(m, hypot(re, im))
+                            k++
+                        }
+                        out[i] = (m / 110f).coerceIn(0f, 1f).pow(0.8f)
+                    }
+                    val at = android.os.SystemClock.uptimeMillis()
+                    for (vv in vizViews) { vv.real = out; vv.realAt = at }
+                }
+            }, Visualizer.getMaxCaptureRate() / 2, false, true)
+            v.enabled = true
+            visualizer = v
+            vizSession = sid
+        } catch (e: Exception) {
+            visualizer = null // falls back to the simulated animation
+        }
+    }
+
+    private fun releaseViz() {
+        try { visualizer?.enabled = false; visualizer?.release() } catch (e: Exception) {}
+        visualizer = null; vizSession = 0
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        ensureViz()
+    }
+
+    // ------------------------------------------------------------------ playback actions
+    private fun playList(list: List<Station>, index: Int) {
+        val c = controller ?: run { Toast.makeText(this, "Conectando con el reproductor…", Toast.LENGTH_SHORT).show(); return }
+        val items = list.map { s ->
+            MediaItem.Builder()
+                .setMediaId(s.id)
+                .setUri(s.url)
+                .setMediaMetadata(
+                    MediaMetadata.Builder()
+                        .setTitle(s.title)
+                        .setArtist(if (s.country.isNotEmpty()) s.country else if (s.local) "MP3" else "Stream")
+                        .build()
+                )
+                .build()
+        }
+        c.setMediaItems(items, index, C.TIME_UNSET)
+        c.prepare()
+        c.play()
+    }
+
+    private fun togglePlay() {
+        val c = controller ?: return
+        if (c.mediaItemCount == 0) {
+            val l = shown()
+            if (l.isNotEmpty()) playList(l, 0) else Toast.makeText(this, "Elige una estación o abre un MP3", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val active = c.playWhenReady && c.playbackState != Player.STATE_IDLE && c.playbackState != Player.STATE_ENDED
+        if (active) {
+            c.pause()
+        } else {
+            val uri = c.currentMediaItem?.localConfiguration?.uri
+            if (uri != null && (uri.scheme == "http" || uri.scheme == "https")) c.seekToDefaultPosition() // jump to live edge
+            c.prepare()
+            c.play()
+        }
+    }
+
+    // ------------------------------------------------------------------ radio directory
+    private val HOSTS = listOf("de1", "de2", "fi1", "nl1", "at1")
+
+    private fun httpGet(path: String): String? {
+        for (h in HOSTS) {
+            try {
+                val con = URL("https://$h.api.radio-browser.info$path").openConnection() as HttpURLConnection
+                con.connectTimeout = 8000; con.readTimeout = 10000
+                con.setRequestProperty("User-Agent", "FGRadio/1.0")
+                if (con.responseCode == 200) return con.inputStream.bufferedReader().use { it.readText() }
+            } catch (e: Exception) { }
+        }
+        return null
+    }
+
+    private var reqId = 0
+
+    private fun loadStations() {
+        val my = ++reqId
+        loading = true; dirty = false; refreshBtn.setBackgroundColor(Color.TRANSPARENT); styleRefresh()
+        msg.visibility = View.VISIBLE; msg.text = "Buscando estaciones…"
+        val q = search.text.toString().trim()
+        val code = cc
+        Thread {
+            var res: List<Station>? = null
+            val sb = StringBuilder("/json/stations/search?limit=60&hidebroken=true&order=clickcount&reverse=true")
+            if (q.isNotEmpty()) sb.append("&name=").append(URLEncoder.encode(q, "UTF-8"))
+            if (code.isNotEmpty()) sb.append("&countrycode=").append(code)
+            val body = httpGet(sb.toString())
+            if (body != null) {
+                try {
+                    val arr = JSONArray(body); val out = ArrayList<Station>()
+                    for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i)
+                        val url = o.optString("url_resolved").ifEmpty { o.optString("url") }
+                        if (url.isEmpty()) continue
+                        out.add(Station(
+                            o.optString("stationuuid"), o.optString("name").trim().ifEmpty { "Sin nombre" }, url,
+                            o.optString("country"), o.optString("countrycode"), o.optInt("bitrate"),
+                            o.optString("tags").split(",").take(3).joinToString(", ")
+                        ))
+                    }
+                    res = out
+                } catch (e: Exception) { }
+            }
+            runOnUiThread {
+                if (my != reqId) return@runOnUiThread // a newer request replaced this one
+                loading = false
+                if (res != null) { radio = res.toMutableList(); msg.visibility = if (radio.isEmpty()) View.VISIBLE else View.GONE
+                    if (radio.isEmpty()) msg.text = "Sin resultados. Prueba otra búsqueda o país." }
+                else { radio = BACKUP.toMutableList(); msg.visibility = View.VISIBLE
+                    msg.text = "⚠ No pude conectar con el directorio de radios. Revisa tu internet y toca ↻. Mientras tanto, estaciones de respaldo:" }
+                adapter.notifyDataSetChanged()
+            }
+        }.start()
+    }
+
+    // ------------------------------------------------------------------ persistence
+    private fun load(key: String): MutableList<Station> {
+        val out = ArrayList<Station>()
+        try {
+            val arr = JSONArray(prefs.getString(key, "[]"))
+            for (i in 0 until arr.length()) out.add(Station.from(arr.getJSONObject(i)))
+        } catch (e: Exception) { }
+        return out
+    }
+
+    private fun save(key: String, l: List<Station>) {
+        val arr = JSONArray(); l.forEach { arr.put(it.toJson()) }
+        prefs.edit().putString(key, arr.toString()).apply()
+    }
+
+    private fun isFav(s: Station) = favs.any { it.id == s.id }
+
+    // ------------------------------------------------------------------ file picker (MP3)
+    private fun pickFiles() {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE); type = "audio/*"
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        }
+        try { startActivityForResult(i, REQ_PICK) } catch (e: Exception) { Toast.makeText(this, "No hay selector de archivos", Toast.LENGTH_SHORT).show() }
+    }
+
+    @Suppress("OVERRIDE_DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_PICK || resultCode != RESULT_OK || data == null) return
+        val uris = ArrayList<Uri>()
+        val clip = data.clipData
+        if (clip != null) {
+            for (i in 0 until clip.itemCount) uris.add(clip.getItemAt(i).uri)
+        } else {
+            data.data?.let { uris.add(it) }
+        }
+        for (u in uris) {
+            try { contentResolver.takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (e: Exception) { }
+            var name = u.lastPathSegment ?: "audio"
+            try {
+                contentResolver.query(u, null, null, null, null)?.use { cur ->
+                    val ix = cur.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (ix >= 0 && cur.moveToFirst()) name = cur.getString(ix)
+                }
+            } catch (e: Exception) { }
+            if (files.none { it.url == u.toString() }) files.add(Station("f" + u.toString().hashCode(), name.substringBeforeLast('.'), u.toString(), local = true))
+        }
+        save("files", files)
+        selectTab(2)
+    }
+
+    // ------------------------------------------------------------------ UI
+    private fun tv(text: String, sp: Float = 14f, color: Int = th.txt, bold: Boolean = false) = TextView(this).apply {
+        this.text = text; setTextSize(TypedValue.COMPLEX_UNIT_SP, sp); setTextColor(color)
+        if (bold) setTypeface(typeface, Typeface.BOLD)
+    }
+
+    private fun button(text: String, sp: Float = 18f, onClick: () -> Unit) = tv(text, sp, th.txt, true).apply {
+        gravity = Gravity.CENTER; background = bg(th.btn, 10, th.edge)
+        setPadding(dp(6), dp(8), dp(6), dp(8)); isClickable = true
+        setOnClickListener { onClick() }
+    }
+
+    private fun edit(hint: String) = EditText(this).apply {
+        this.hint = hint; setHintTextColor(th.mut); setTextColor(th.txt); setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        background = bg(th.lcd, 8, th.edge); setPadding(dp(10), dp(8), dp(10), dp(8)); isSingleLine = true
+    }
+
+    private fun lp(w: Int, h: Int, weight: Float = 0f, l: Int = 0, t: Int = 0, r: Int = 0, b: Int = 0) =
+        LinearLayout.LayoutParams(w, h, weight).apply { setMargins(dp(l), dp(t), dp(r), dp(b)) }
+
+    private fun styleRefresh() {
+        refreshBtn.background = bg(if (dirty) Color.parseColor("#FFCC33") else th.btn, 8, th.edge)
+        refreshBtn.setTextColor(if (dirty) Color.BLACK else th.txt)
+    }
+
+    private fun buildUi() {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setBackgroundColor(th.bg)
+            setPadding(dp(8), dp(6), dp(8), dp(6)); fitsSystemWindows = true
+        }
+
+        // header
+        val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        header.addView(tv("FGRADIO", 15f, th.led, true).apply { letterSpacing = 0.3f }, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f, 4))
+        clock = tv("", 17f, th.txt, true).apply { typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD); text = clockFmt.format(Date()) }
+        header.addView(clock, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 0, 10))
+        header.addView(button("🚗 AUTO", 11f) { openCar() }, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 0, 6))
+        header.addView(button("🎨 SKIN", 11f) {
+            val n = (THEMES.indexOf(th) + 1) % THEMES.size
+            prefs.edit().putInt("theme", n).apply(); recreate()
+        }, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        root.addView(header)
+
+        // player card
+        val card = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = bg(th.panel, 14, th.edge); setPadding(dp(8), dp(8), dp(8), dp(8)) }
+        val lcd = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = bg(th.lcd, 8, Color.BLACK, 2); setPadding(dp(8), dp(6), dp(8), dp(6)) }
+        val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        time = tv("00:00", 32f, th.led, true).apply { typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD); minWidth = dp(104); setShadowLayer(14f, 0f, 0f, th.led2) }
+        top.addView(time)
+        val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        marq = tv("FGRADIO — busca una estación o abre tus MP3", 13f, th.led, true).apply {
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD); isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.MARQUEE; marqueeRepeatLimit = -1; isSelected = true
+        }
+        stateTv = tv("DETENIDO", 11f, th.led2).apply { typeface = Typeface.MONOSPACE }
+        info.addView(marq); info.addView(stateTv)
+        top.addView(info, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        lcd.addView(top)
+        song = tv("", 20f, th.txt, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END; visibility = View.GONE; setPadding(0, dp(6), 0, 0) }
+        lcd.addView(song)
+        viz = VisualizerView(this).apply {
+            color = th.led; mode = prefs.getInt("vis", 0).coerceIn(0, VisualizerView.NAMES.size - 1)
+            setOnClickListener { cycleVis() }
+        }
+        vizViews.add(viz)
+        lcd.addView(viz, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(96), 0f, 0, 6))
+        card.addView(lcd)
+
+        seek = SeekBar(this).apply {
+            max = 1000; visibility = View.GONE
+            progressTintList = ColorStateList.valueOf(th.led); thumbTintList = ColorStateList.valueOf(th.led)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
+                    if (fromUser) controller?.let { c -> if (c.duration > 0) c.seekTo(c.duration * p / 1000) }
+                }
+                override fun onStartTrackingTouch(s: SeekBar?) { seeking = true }
+                override fun onStopTrackingTouch(s: SeekBar?) { seeking = false }
+            })
+        }
+        card.addView(seek)
+
+        val ctrl = LinearLayout(this)
+        fun cb(txt: String, w: Float, f: () -> Unit) = button(txt, 20f) { f() }.also { ctrl.addView(it, lp(0, dp(46), w, 3, 8, 3)) }
+        cb("⏮", 1f) { controller?.let { if (it.mediaItemCount > 0) it.seekToPreviousMediaItem() } }
+        playBtn = cb("▶", 1.5f) { togglePlay() }
+        playBtn.setTextColor(th.led)
+        cb("⏹", 1f) { controller?.stop() }
+        cb("⏭", 1f) { controller?.let { if (it.mediaItemCount > 0) it.seekToNextMediaItem() } }
+        cb("⏏", 1f) { pickFiles() }
+        card.addView(ctrl)
+        root.addView(card, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 6))
+
+        // tabs
+        val tabs = LinearLayout(this)
+        val names = listOf("RADIO", "FAV", "MP3", "URLS", "EQ")
+        tabViews = names.mapIndexed { i, n ->
+            tv(n, 11f, th.mut, true).apply { gravity = Gravity.CENTER; setPadding(0, dp(10), 0, dp(10)); setOnClickListener { selectTab(i) } }
+                .also { tabs.addView(it, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f, 2, 0, 2)) }
+        }
+        root.addView(tabs, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 8))
+
+        // pane
+        val pane = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = bg(th.panel, 12, th.edge); setPadding(dp(6), dp(6), dp(6), dp(6)) }
+
+        searchRow = LinearLayout(this)
+        search = edit("Buscar estación, género o ciudad…").apply {
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+            setOnEditorActionListener { _, a, _ -> if (a == EditorInfo.IME_ACTION_SEARCH) { loadStations(); true } else false }
+        }
+        searchRow.addView(search, lp(0, dp(44), 1f))
+        searchRow.addView(button("BUSCAR", 12f) { loadStations() }, lp(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44), 0f, 6))
+        refreshBtn = button("↻", 20f) { loadStations() }
+        searchRow.addView(refreshBtn, lp(dp(46), dp(44), 0f, 6))
+        pane.addView(searchRow)
+
+        chipsScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        chipsRow = LinearLayout(this)
+        chipsScroll.addView(chipsRow)
+        pane.addView(chipsScroll, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 6, 0, 4))
+        buildChips()
+
+        urlForm = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        uname = edit("Nombre de la estación (opcional)")
+        uurl = edit("https://servidor.com:8000/stream").apply { inputType = InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_CLASS_TEXT }
+        urlForm.addView(uname, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(44), 0f, 0, 0, 0, 6))
+        urlForm.addView(uurl, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(44), 0f, 0, 0, 0, 6))
+        val urow = LinearLayout(this)
+        urow.addView(button("+ GUARDAR", 12f) { addUrl(false) }, lp(0, dp(42), 1f, 0, 0, 3))
+        urow.addView(button("▶ PROBAR", 12f) { addUrl(true) }, lp(0, dp(42), 1f, 3))
+        urlForm.addView(urow)
+        pane.addView(urlForm)
+
+        addRow = LinearLayout(this)
+        addRow.addView(button("+ MP3", 12f) { pickFiles() }, lp(0, dp(42), 1f, 0, 0, 3))
+        addRow.addView(button("VACIAR", 12f) { files.clear(); save("files", files); adapter.notifyDataSetChanged() }, lp(0, dp(42), 1f, 3))
+        pane.addView(addRow)
+
+        msg = tv("", 13f, th.mut).apply { gravity = Gravity.CENTER; setPadding(dp(10), dp(14), dp(10), dp(14)); visibility = View.GONE }
+        pane.addView(msg)
+
+        eqPane = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE; setPadding(dp(4), dp(4), dp(4), dp(4)) }
+        pane.addView(eqPane, lp(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        listView = ListView(this).apply {
+            divider = null; selector = android.graphics.drawable.ColorDrawable(Color.TRANSPARENT); adapter = this@MainActivity.adapter
+            setOnItemClickListener { _, _, pos, _ -> playList(shown(), pos) }
+        }
+        pane.addView(listView, lp(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        root.addView(pane, lp(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        setContentView(root)
+        selectTab(0)
+        styleRefresh()
+    }
+
+    /** Driving mode: full-screen, huge song title, big buttons, screen stays on. */
+    private fun openCar() {
+        val d = android.app.Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.BLACK); setPadding(dp(16), dp(14), dp(16), dp(16)) }
+        val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        carClock = tv(clockFmt.format(Date()), 30f, th.led, true).apply { typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD) }
+        top.addView(carClock, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        top.addView(button("✕ CERRAR", 14f) { d.dismiss() }, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        box.addView(top)
+        val mid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER }
+        carSong = tv("", 34f, th.led, true).apply { gravity = Gravity.CENTER; maxLines = 4; ellipsize = TextUtils.TruncateAt.END }
+        carStation = tv("", 18f, th.mut).apply { gravity = Gravity.CENTER; setPadding(0, dp(10), 0, 0) }
+        mid.addView(carSong); mid.addView(carStation)
+        box.addView(mid, lp(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        val cv = VisualizerView(this).apply { color = th.led; mode = viz.mode; playing = viz.playing; setOnClickListener { cycleVis() } }
+        vizViews.add(cv)
+        box.addView(cv, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(110), 0f, 0, 0, 0, 10))
+        val row = LinearLayout(this)
+        row.addView(button("⏮", 34f) { controller?.let { if (it.mediaItemCount > 0) it.seekToPreviousMediaItem() } }, lp(0, dp(84), 1f, 0, 0, 4))
+        carPlay = button(playBtn.text.toString(), 38f) { togglePlay() }.apply { setTextColor(th.led) }
+        row.addView(carPlay, lp(0, dp(84), 1.4f, 4, 0, 4))
+        row.addView(button("⏭", 34f) { controller?.let { if (it.mediaItemCount > 0) it.seekToNextMediaItem() } }, lp(0, dp(84), 1f, 4))
+        box.addView(row)
+        d.setContentView(box)
+        d.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        d.setOnDismissListener { vizViews.remove(cv); car = null; carSong = null; carStation = null; carPlay = null; carClock = null }
+        d.show(); car = d
+        refreshPlayerUi()
+    }
+
+    private fun cycleVis() {
+        val nm = (viz.mode + 1) % VisualizerView.NAMES.size
+        for (v in vizViews) v.mode = nm
+        prefs.edit().putInt("vis", nm).apply()
+        Toast.makeText(this, "VIS: " + VisualizerView.NAMES[viz.mode], Toast.LENGTH_SHORT).show()
+    }
+
+    private val QUICK = listOf("US" to "🇺🇸 EE.UU.", "AR" to "🇦🇷 Argentina", "UA" to "🇺🇦 Ucrania", "MX" to "🇲🇽 México", "ES" to "🇪🇸 España", "CA" to "🇨🇦 Canadá", "AU" to "🇦🇺 Australia", "" to "🌍 Todo")
+
+    private fun buildChips() {
+        chipsRow.removeAllViews()
+        for ((code, name) in QUICK) {
+            val on = code == cc
+            chipsRow.addView(tv(name, 12f, if (on) Color.WHITE else th.txt).apply {
+                background = bg(if (on) th.led2 else th.lcd, 16, if (on) th.led else th.edge)
+                setPadding(dp(12), dp(7), dp(12), dp(7))
+                setOnClickListener {
+                    cc = code; prefs.edit().putString("cc", cc).apply(); buildChips()
+                    loadStations() // picking a country refreshes the list right away
+                }
+            }, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 0, 6))
+        }
+    }
+
+    private fun selectTab(i: Int) {
+        tab = i
+        tabViews.forEachIndexed { k, t ->
+            val on = k == i
+            t.setTextColor(if (on) th.led else th.mut)
+            t.background = bg(if (on) th.panel else th.lcd, 10, th.edge)
+        }
+        searchRow.visibility = if (i == 0) View.VISIBLE else View.GONE
+        chipsScroll.visibility = if (i == 0) View.VISIBLE else View.GONE
+        urlForm.visibility = if (i == 3) View.VISIBLE else View.GONE
+        addRow.visibility = if (i == 2) View.VISIBLE else View.GONE
+        listView.visibility = if (i == 4) View.GONE else View.VISIBLE
+        eqPane.visibility = if (i == 4) View.VISIBLE else View.GONE
+        msg.visibility = View.GONE
+        if (i == 4) buildEq()
+        if (i == 1 && favs.isEmpty()) { msg.visibility = View.VISIBLE; msg.text = "Aún no tienes favoritas.\nToca ☆ en una estación para guardarla." }
+        if (i == 2 && files.isEmpty()) { msg.visibility = View.VISIBLE; msg.text = "Toca + MP3 para agregar música de tu teléfono." }
+        if (i == 3 && urls.isEmpty()) { msg.visibility = View.VISIBLE; msg.text = "Pega la URL de cualquier stream (MP3, AAC, HLS) y guárdala." }
+        if (i == 0 && radio.isEmpty() && !loading) { msg.visibility = View.VISIBLE; msg.text = "Toca ↻ para cargar estaciones." }
+        adapter.notifyDataSetChanged()
+    }
+
+    private fun saveEq(e: android.media.audiofx.Equalizer) {
+        val sb = StringBuilder()
+        for (b in 0 until e.numberOfBands.toInt()) { if (b > 0) sb.append(','); sb.append(e.getBandLevel(b.toShort()).toInt()) }
+        prefs.edit().putString("eqLv", sb.toString()).apply()
+    }
+
+    private fun buildEq() {
+        eqPane.removeAllViews()
+        val e = PlaybackService.equalizer
+        if (e == null) {
+            eqPane.addView(tv("El ecualizador se activa con el audio.\nPon una estación o un MP3 y vuelve a esta pestaña.", 14f, th.mut).apply { gravity = Gravity.CENTER; setPadding(dp(12), dp(24), dp(12), dp(12)) })
+            eqPane.addView(button("↻ REINTENTAR", 12f) { buildEq() }, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(42)))
+            return
+        }
+        val range = e.bandLevelRange
+        val min = range[0].toInt(); val max = range[1].toInt()
+        val on = prefs.getBoolean("eqOn", true)
+        val head = LinearLayout(this)
+        head.addView(button(if (on) "EQ: ON" else "EQ: OFF", 12f) {
+            val n = !prefs.getBoolean("eqOn", true); prefs.edit().putBoolean("eqOn", n).apply(); e.enabled = n; buildEq()
+        }, lp(0, dp(42), 1f, 0, 0, 3))
+        val np = e.numberOfPresets.toInt()
+        val pname = if (presetIdx in 0 until np) e.getPresetName(presetIdx.toShort()) else "Personal"
+        head.addView(button("PRESET: $pname", 12f) {
+            if (np > 0) { presetIdx = (presetIdx + 1) % np; e.usePreset(presetIdx.toShort()); saveEq(e); buildEq() }
+        }, lp(0, dp(42), 2f, 3, 0, 3))
+        head.addView(button("RESET", 12f) {
+            for (b in 0 until e.numberOfBands.toInt()) e.setBandLevel(b.toShort(), 0)
+            presetIdx = -1; saveEq(e); buildEq()
+        }, lp(0, dp(42), 1f, 3))
+        eqPane.addView(head, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 0, 0, 8))
+        for (b in 0 until e.numberOfBands.toInt()) {
+            val hz = e.getCenterFreq(b.toShort()) / 1000
+            val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+            val label = tv(if (hz >= 1000) "${hz / 1000} kHz" else "$hz Hz", 12f, th.mut).apply { typeface = Typeface.MONOSPACE }
+            val db = tv("%+.1f dB".format(e.getBandLevel(b.toShort()) / 100f), 12f, th.led).apply { typeface = Typeface.MONOSPACE; gravity = Gravity.END }
+            val sb = SeekBar(this).apply {
+                this.max = max - min; progress = e.getBandLevel(b.toShort()).toInt() - min
+                progressTintList = ColorStateList.valueOf(th.led); thumbTintList = ColorStateList.valueOf(th.led)
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
+                        if (!fromUser) return
+                        e.setBandLevel(b.toShort(), (p + min).toShort())
+                        db.text = "%+.1f dB".format((p + min) / 100f)
+                        presetIdx = -1
+                    }
+                    override fun onStartTrackingTouch(s: SeekBar?) {}
+                    override fun onStopTrackingTouch(s: SeekBar?) { saveEq(e) }
+                })
+            }
+            row.addView(label, lp(dp(64), ViewGroup.LayoutParams.WRAP_CONTENT))
+            row.addView(sb, lp(0, dp(48), 1f))
+            row.addView(db, lp(dp(70), ViewGroup.LayoutParams.WRAP_CONTENT))
+            eqPane.addView(row)
+        }
+    }
+
+    private fun addUrl(playNow: Boolean) {
+        val u = uurl.text.toString().trim()
+        if (!u.startsWith("http://") && !u.startsWith("https://")) { Toast.makeText(this, "La URL debe empezar con http:// o https://", Toast.LENGTH_SHORT).show(); return }
+        if (u.endsWith(".pls", true)) { Toast.makeText(this, "Usa la URL directa del stream (no .pls)", Toast.LENGTH_LONG).show(); return }
+        val name = uname.text.toString().trim().ifEmpty { Uri.parse(u).host ?: "Stream" }
+        val st = Station("u" + u.hashCode(), name, u, "Mi URL")
+        if (urls.none { it.url == u } && !playNow) { urls.add(st); save("urls", urls); selectTab(3) }
+        if (playNow) playList(listOf(st), 0)
+    }
+
+    // ------------------------------------------------------------------ list adapter
+    inner class StationAdapter : BaseAdapter() {
+        override fun getCount() = shown().size
+        override fun getItem(position: Int) = shown()[position]
+        override fun getItemId(position: Int) = position.toLong()
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
+            val s = shown()[position]
+            val row = LinearLayout(this@MainActivity).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(8), dp(9), dp(4), dp(9)) }
+            val current = controller?.currentMediaItem?.mediaId == s.id
+            row.background = bg(if (current) Color.argb(40, Color.red(th.led), Color.green(th.led), Color.blue(th.led)) else Color.TRANSPARENT, 8)
+            row.addView(tv(if (s.local) "🎵" else flag(s.cc), 22f).apply { gravity = Gravity.CENTER }, lp(dp(42), ViewGroup.LayoutParams.WRAP_CONTENT))
+            val col = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
+            col.addView(tv(s.title, 15f, if (current) th.led else th.txt).apply { isSingleLine = true; ellipsize = TextUtils.TruncateAt.END })
+            val sub = (if (s.country.isNotEmpty()) s.country else "") + (if (s.bitrate > 0) " · ${s.bitrate}k" else "") + (if (s.tags.isNotEmpty()) " · ${s.tags}" else "")
+            col.addView(tv(sub, 11f, th.mut).apply { isSingleLine = true; ellipsize = TextUtils.TruncateAt.END })
+            row.addView(col, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            val delTab = tab == 2 || tab == 3
+            val act = tv(if (delTab) "✕" else if (isFav(s)) "★" else "☆", 22f, if (!delTab && isFav(s)) Color.parseColor("#FFCC33") else th.mut).apply {
+                setPadding(dp(12), dp(4), dp(12), dp(4)); isFocusable = false
+                setOnClickListener {
+                    when (tab) {
+                        2 -> { files.remove(s); save("files", files) }
+                        3 -> { this@MainActivity.urls.remove(s); save("urls", this@MainActivity.urls) }
+                        else -> { if (isFav(s)) favs.removeAll { it.id == s.id } else favs.add(s); save("favs", favs) }
+                    }
+                    selectTab(tab)
+                }
+            }
+            row.addView(act)
+            return row
+        }
+    }
+}
