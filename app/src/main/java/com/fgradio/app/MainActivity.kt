@@ -65,6 +65,7 @@ class MainActivity : Activity() {
     private var files = mutableListOf<Station>()
     private var urls = mutableListOf<Station>()
     private var cc = "US"
+    private var es = false // UI language: English by default, Spanish optional
     private var loading = false
     private var dirty = false
 
@@ -110,6 +111,8 @@ class MainActivity : Activity() {
         setColor(color); cornerRadius = dp(radius).toFloat(); if (stroke != 0) setStroke(dp(strokeW), stroke)
     }
 
+    private fun tr(en: String, sp: String) = if (es) sp else en
+
     private fun shown(): List<Station> = when (tab) { 0 -> radio; 1 -> favs; 2 -> files; else -> urls }
 
     // ------------------------------------------------------------------ lifecycle
@@ -118,6 +121,7 @@ class MainActivity : Activity() {
         prefs = getSharedPreferences("fg", Context.MODE_PRIVATE)
         th = THEMES[prefs.getInt("theme", 0).coerceIn(0, THEMES.size - 1)]
         cc = prefs.getString("cc", "US") ?: "US"
+        es = prefs.getString("lang", "en") == "es"
         favs = load("favs"); files = load("files"); urls = load("urls")
 
         buildUi()
@@ -164,7 +168,7 @@ class MainActivity : Activity() {
                 c.addListener(playerListener)
                 refreshPlayerUi()
             } catch (e: Exception) {
-                setStatus("ERROR: no pude conectar con el reproductor")
+                setStatus(tr("ERROR: could not connect to the player", "ERROR: no pude conectar con el reproductor"))
             }
         }, ContextCompat.getMainExecutor(this))
     }
@@ -175,7 +179,7 @@ class MainActivity : Activity() {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = refreshPlayerUi()
         override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) = refreshPlayerUi()
         override fun onPlayerError(error: PlaybackException) {
-            setStatus("RECONECTANDO…")
+            setStatus(tr("RECONNECTING…", "RECONECTANDO…"))
         }
     }
 
@@ -189,7 +193,7 @@ class MainActivity : Activity() {
         val station = item?.mediaMetadata?.title?.toString() ?: ""
         val now = c.mediaMetadata.title?.toString() ?: ""
         val songText = if (now.isNotEmpty() && now != station) now else ""
-        val stationText = if (station.isEmpty()) "FGRADIO — busca una estación o abre tus MP3" else station
+        val stationText = if (station.isEmpty()) tr("FGRADIO — search a station or open your MP3s", "FGRADIO — busca una estación o abre tus MP3") else station
         if (marq.text.toString() != stationText) marq.text = stationText
         song.text = songText
         song.visibility = if (songText.isEmpty()) View.GONE else View.VISIBLE
@@ -198,9 +202,9 @@ class MainActivity : Activity() {
         carPlay?.text = playBtn.text
         setStatus(
             when (c.playbackState) {
-                Player.STATE_BUFFERING -> if (c.playWhenReady) "CARGANDO…" else "PAUSA"
-                Player.STATE_READY -> if (c.playWhenReady) "● REPRODUCIENDO" else "PAUSA"
-                else -> if (item == null) "DETENIDO" else if (c.playWhenReady) "RECONECTANDO…" else "DETENIDO"
+                Player.STATE_BUFFERING -> if (c.playWhenReady) tr("LOADING…", "CARGANDO…") else tr("PAUSED", "PAUSA")
+                Player.STATE_READY -> if (c.playWhenReady) tr("● PLAYING", "● REPRODUCIENDO") else tr("PAUSED", "PAUSA")
+                else -> if (item == null) tr("STOPPED", "DETENIDO") else if (c.playWhenReady) tr("RECONNECTING…", "RECONECTANDO…") else tr("STOPPED", "DETENIDO")
             }
         )
         adapter.notifyDataSetChanged()
@@ -284,7 +288,7 @@ class MainActivity : Activity() {
 
     // ------------------------------------------------------------------ playback actions
     private fun playList(list: List<Station>, index: Int) {
-        val c = controller ?: run { Toast.makeText(this, "Conectando con el reproductor…", Toast.LENGTH_SHORT).show(); return }
+        val c = controller ?: run { Toast.makeText(this, tr("Connecting to the player…", "Conectando con el reproductor…"), Toast.LENGTH_SHORT).show(); return }
         val items = list.map { s ->
             MediaItem.Builder()
                 .setMediaId(s.id)
@@ -306,7 +310,7 @@ class MainActivity : Activity() {
         val c = controller ?: return
         if (c.mediaItemCount == 0) {
             val l = shown()
-            if (l.isNotEmpty()) playList(l, 0) else Toast.makeText(this, "Elige una estación o abre un MP3", Toast.LENGTH_SHORT).show()
+            if (l.isNotEmpty()) playList(l, 0) else Toast.makeText(this, tr("Pick a station or open an MP3", "Elige una estación o abre un MP3"), Toast.LENGTH_SHORT).show()
             return
         }
         val active = c.playWhenReady && c.playbackState != Player.STATE_IDLE && c.playbackState != Player.STATE_ENDED
@@ -340,7 +344,7 @@ class MainActivity : Activity() {
     private fun loadStations() {
         val my = ++reqId
         loading = true; dirty = false; refreshBtn.setBackgroundColor(Color.TRANSPARENT); styleRefresh()
-        msg.visibility = View.VISIBLE; msg.text = "Buscando estaciones…"
+        msg.visibility = View.VISIBLE; msg.text = tr("Searching stations…", "Buscando estaciones…")
         val q = search.text.toString().trim()
         val code = cc
         Thread {
@@ -357,7 +361,7 @@ class MainActivity : Activity() {
                         val url = o.optString("url_resolved").ifEmpty { o.optString("url") }
                         if (url.isEmpty()) continue
                         out.add(Station(
-                            o.optString("stationuuid"), o.optString("name").trim().ifEmpty { "Sin nombre" }, url,
+                            o.optString("stationuuid"), o.optString("name").trim().ifEmpty { tr("Unnamed", "Sin nombre") }, url,
                             o.optString("country"), o.optString("countrycode"), o.optInt("bitrate"),
                             o.optString("tags").split(",").take(3).joinToString(", ")
                         ))
@@ -369,9 +373,9 @@ class MainActivity : Activity() {
                 if (my != reqId) return@runOnUiThread // a newer request replaced this one
                 loading = false
                 if (res != null) { radio = res.toMutableList(); msg.visibility = if (radio.isEmpty()) View.VISIBLE else View.GONE
-                    if (radio.isEmpty()) msg.text = "Sin resultados. Prueba otra búsqueda o país." }
+                    if (radio.isEmpty()) msg.text = tr("No results. Try another search or country.", "Sin resultados. Prueba otra búsqueda o país.") }
                 else { radio = BACKUP.toMutableList(); msg.visibility = View.VISIBLE
-                    msg.text = "⚠ No pude conectar con el directorio de radios. Revisa tu internet y toca ↻. Mientras tanto, estaciones de respaldo:" }
+                    msg.text = tr("⚠ Could not reach the radio directory. Check your internet and tap ↻. Backup stations for now:", "⚠ No pude conectar con el directorio de radios. Revisa tu internet y toca ↻. Mientras tanto, estaciones de respaldo:") }
                 adapter.notifyDataSetChanged()
             }
         }.start()
@@ -401,7 +405,7 @@ class MainActivity : Activity() {
             putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
         }
-        try { startActivityForResult(i, REQ_PICK) } catch (e: Exception) { Toast.makeText(this, "No hay selector de archivos", Toast.LENGTH_SHORT).show() }
+        try { startActivityForResult(i, REQ_PICK) } catch (e: Exception) { Toast.makeText(this, tr("No file picker available", "No hay selector de archivos"), Toast.LENGTH_SHORT).show() }
     }
 
     @Suppress("OVERRIDE_DEPRECATION")
@@ -463,11 +467,16 @@ class MainActivity : Activity() {
 
         // header
         val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        header.addView(tv("FGRADIO", 15f, th.led, true).apply { letterSpacing = 0.3f }, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f, 4))
-        clock = tv("", 17f, th.txt, true).apply { typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD); text = clockFmt.format(Date()) }
-        header.addView(clock, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 0, 10))
-        header.addView(button("🚗 AUTO", 11f) { openCar() }, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 0, 6))
-        header.addView(button("🎨 SKIN", 11f) {
+        header.addView(tv("FGRADIO", 14f, th.led, true).apply { letterSpacing = 0.2f }, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f, 4))
+        clock = tv("", 14f, th.txt, true).apply { typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD); text = clockFmt.format(Date()) }
+        header.addView(clock, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 0, 4))
+        // small, unobtrusive language switch (shows the language you can switch TO)
+        header.addView(tv(if (es) "EN" else "ES", 11f, th.mut, true).apply {
+            setPadding(dp(8), dp(6), dp(8), dp(6)); isClickable = true
+            setOnClickListener { prefs.edit().putString("lang", if (es) "en" else "es").apply(); recreate() }
+        })
+        header.addView(button("🚗 AUTO", 10f) { openCar() }, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 0, 6))
+        header.addView(button("🎨", 12f) {
             val n = (THEMES.indexOf(th) + 1) % THEMES.size
             prefs.edit().putInt("theme", n).apply(); recreate()
         }, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -480,11 +489,11 @@ class MainActivity : Activity() {
         time = tv("00:00", 32f, th.led, true).apply { typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD); minWidth = dp(104); setShadowLayer(14f, 0f, 0f, th.led2) }
         top.addView(time)
         val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        marq = tv("FGRADIO — busca una estación o abre tus MP3", 13f, th.led, true).apply {
+        marq = tv(tr("FGRADIO — search a station or open your MP3s", "FGRADIO — busca una estación o abre tus MP3"), 13f, th.led, true).apply {
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD); isSingleLine = true
             ellipsize = TextUtils.TruncateAt.MARQUEE; marqueeRepeatLimit = -1; isSelected = true
         }
-        stateTv = tv("DETENIDO", 11f, th.led2).apply { typeface = Typeface.MONOSPACE }
+        stateTv = tv(tr("STOPPED", "DETENIDO"), 11f, th.led2).apply { typeface = Typeface.MONOSPACE }
         info.addView(marq); info.addView(stateTv)
         top.addView(info, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         lcd.addView(top)
@@ -535,12 +544,12 @@ class MainActivity : Activity() {
         val pane = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = bg(th.panel, 12, th.edge); setPadding(dp(6), dp(6), dp(6), dp(6)) }
 
         searchRow = LinearLayout(this)
-        search = edit("Buscar estación, género o ciudad…").apply {
+        search = edit(tr("Search station, genre or city…", "Buscar estación, género o ciudad…")).apply {
             imeOptions = EditorInfo.IME_ACTION_SEARCH
             setOnEditorActionListener { _, a, _ -> if (a == EditorInfo.IME_ACTION_SEARCH) { loadStations(); true } else false }
         }
         searchRow.addView(search, lp(0, dp(44), 1f))
-        searchRow.addView(button("BUSCAR", 12f) { loadStations() }, lp(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44), 0f, 6))
+        searchRow.addView(button(tr("SEARCH", "BUSCAR"), 12f) { loadStations() }, lp(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44), 0f, 6))
         refreshBtn = button("↻", 20f) { loadStations() }
         searchRow.addView(refreshBtn, lp(dp(46), dp(44), 0f, 6))
         pane.addView(searchRow)
@@ -552,19 +561,19 @@ class MainActivity : Activity() {
         buildChips()
 
         urlForm = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        uname = edit("Nombre de la estación (opcional)")
+        uname = edit(tr("Station name (optional)", "Nombre de la estación (opcional)"))
         uurl = edit("https://servidor.com:8000/stream").apply { inputType = InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_CLASS_TEXT }
         urlForm.addView(uname, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(44), 0f, 0, 0, 0, 6))
         urlForm.addView(uurl, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(44), 0f, 0, 0, 0, 6))
         val urow = LinearLayout(this)
-        urow.addView(button("+ GUARDAR", 12f) { addUrl(false) }, lp(0, dp(42), 1f, 0, 0, 3))
-        urow.addView(button("▶ PROBAR", 12f) { addUrl(true) }, lp(0, dp(42), 1f, 3))
+        urow.addView(button(tr("+ SAVE", "+ GUARDAR"), 12f) { addUrl(false) }, lp(0, dp(42), 1f, 0, 0, 3))
+        urow.addView(button(tr("▶ TEST", "▶ PROBAR"), 12f) { addUrl(true) }, lp(0, dp(42), 1f, 3))
         urlForm.addView(urow)
         pane.addView(urlForm)
 
         addRow = LinearLayout(this)
         addRow.addView(button("+ MP3", 12f) { pickFiles() }, lp(0, dp(42), 1f, 0, 0, 3))
-        addRow.addView(button("VACIAR", 12f) { files.clear(); save("files", files); adapter.notifyDataSetChanged() }, lp(0, dp(42), 1f, 3))
+        addRow.addView(button(tr("CLEAR", "VACIAR"), 12f) { files.clear(); save("files", files); adapter.notifyDataSetChanged() }, lp(0, dp(42), 1f, 3))
         pane.addView(addRow)
 
         msg = tv("", 13f, th.mut).apply { gravity = Gravity.CENTER; setPadding(dp(10), dp(14), dp(10), dp(14)); visibility = View.GONE }
@@ -592,7 +601,7 @@ class MainActivity : Activity() {
         val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         carClock = tv(clockFmt.format(Date()), 30f, th.led, true).apply { typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD) }
         top.addView(carClock, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        top.addView(button("✕ CERRAR", 14f) { d.dismiss() }, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        top.addView(button(tr("✕ CLOSE", "✕ CERRAR"), 14f) { d.dismiss() }, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         box.addView(top)
         val mid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER }
         carSong = tv("", 34f, th.led, true).apply { gravity = Gravity.CENTER; maxLines = 4; ellipsize = TextUtils.TruncateAt.END }
@@ -619,10 +628,14 @@ class MainActivity : Activity() {
         val nm = (viz.mode + 1) % VisualizerView.NAMES.size
         for (v in vizViews) v.mode = nm
         prefs.edit().putInt("vis", nm).apply()
-        Toast.makeText(this, "VIS: " + VisualizerView.NAMES[viz.mode], Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "VIS: " + (if (es) VisualizerView.NAMES else VisualizerView.NAMES_EN)[viz.mode], Toast.LENGTH_SHORT).show()
     }
 
-    private val QUICK = listOf("US" to "🇺🇸 EE.UU.", "AR" to "🇦🇷 Argentina", "UA" to "🇺🇦 Ucrania", "MX" to "🇲🇽 México", "ES" to "🇪🇸 España", "CA" to "🇨🇦 Canadá", "AU" to "🇦🇺 Australia", "" to "🌍 Todo")
+    private val QUICK get() = listOf(
+        "US" to tr("🇺🇸 USA", "🇺🇸 EE.UU."), "AR" to "🇦🇷 Argentina", "UA" to tr("🇺🇦 Ukraine", "🇺🇦 Ucrania"),
+        "MX" to tr("🇲🇽 Mexico", "🇲🇽 México"), "ES" to tr("🇪🇸 Spain", "🇪🇸 España"), "CA" to tr("🇨🇦 Canada", "🇨🇦 Canadá"),
+        "AU" to "🇦🇺 Australia", "" to tr("🌍 All", "🌍 Todo")
+    )
 
     private fun buildChips() {
         chipsRow.removeAllViews()
@@ -654,10 +667,10 @@ class MainActivity : Activity() {
         eqPane.visibility = if (i == 4) View.VISIBLE else View.GONE
         msg.visibility = View.GONE
         if (i == 4) buildEq()
-        if (i == 1 && favs.isEmpty()) { msg.visibility = View.VISIBLE; msg.text = "Aún no tienes favoritas.\nToca ☆ en una estación para guardarla." }
-        if (i == 2 && files.isEmpty()) { msg.visibility = View.VISIBLE; msg.text = "Toca + MP3 para agregar música de tu teléfono." }
-        if (i == 3 && urls.isEmpty()) { msg.visibility = View.VISIBLE; msg.text = "Pega la URL de cualquier stream (MP3, AAC, HLS) y guárdala." }
-        if (i == 0 && radio.isEmpty() && !loading) { msg.visibility = View.VISIBLE; msg.text = "Toca ↻ para cargar estaciones." }
+        if (i == 1 && favs.isEmpty()) { msg.visibility = View.VISIBLE; msg.text = tr("No favorites yet.\nTap ☆ on a station to save it.", "Aún no tienes favoritas.\nToca ☆ en una estación para guardarla.") }
+        if (i == 2 && files.isEmpty()) { msg.visibility = View.VISIBLE; msg.text = tr("Tap + MP3 to add music from your phone.", "Toca + MP3 para agregar música de tu teléfono.") }
+        if (i == 3 && urls.isEmpty()) { msg.visibility = View.VISIBLE; msg.text = tr("Paste any stream URL (MP3, AAC, HLS) and save it.", "Pega la URL de cualquier stream (MP3, AAC, HLS) y guárdala.") }
+        if (i == 0 && radio.isEmpty() && !loading) { msg.visibility = View.VISIBLE; msg.text = tr("Tap ↻ to load stations.", "Toca ↻ para cargar estaciones.") }
         adapter.notifyDataSetChanged()
     }
 
@@ -671,8 +684,8 @@ class MainActivity : Activity() {
         eqPane.removeAllViews()
         val e = PlaybackService.equalizer
         if (e == null) {
-            eqPane.addView(tv("El ecualizador se activa con el audio.\nPon una estación o un MP3 y vuelve a esta pestaña.", 14f, th.mut).apply { gravity = Gravity.CENTER; setPadding(dp(12), dp(24), dp(12), dp(12)) })
-            eqPane.addView(button("↻ REINTENTAR", 12f) { buildEq() }, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(42)))
+            eqPane.addView(tv(tr("The equalizer turns on with audio.\nPlay a station or an MP3 and come back to this tab.", "El ecualizador se activa con el audio.\nPon una estación o un MP3 y vuelve a esta pestaña."), 14f, th.mut).apply { gravity = Gravity.CENTER; setPadding(dp(12), dp(24), dp(12), dp(12)) })
+            eqPane.addView(button(tr("↻ RETRY", "↻ REINTENTAR"), 12f) { buildEq() }, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(42)))
             return
         }
         val range = e.bandLevelRange
@@ -683,7 +696,7 @@ class MainActivity : Activity() {
             val n = !prefs.getBoolean("eqOn", true); prefs.edit().putBoolean("eqOn", n).apply(); e.enabled = n; buildEq()
         }, lp(0, dp(42), 1f, 0, 0, 3))
         val np = e.numberOfPresets.toInt()
-        val pname = if (presetIdx in 0 until np) e.getPresetName(presetIdx.toShort()) else "Personal"
+        val pname = if (presetIdx in 0 until np) e.getPresetName(presetIdx.toShort()) else tr("Custom", "Personal")
         head.addView(button("PRESET: $pname", 12f) {
             if (np > 0) { presetIdx = (presetIdx + 1) % np; e.usePreset(presetIdx.toShort()); saveEq(e); buildEq() }
         }, lp(0, dp(42), 2f, 3, 0, 3))
@@ -720,10 +733,10 @@ class MainActivity : Activity() {
 
     private fun addUrl(playNow: Boolean) {
         val u = uurl.text.toString().trim()
-        if (!u.startsWith("http://") && !u.startsWith("https://")) { Toast.makeText(this, "La URL debe empezar con http:// o https://", Toast.LENGTH_SHORT).show(); return }
-        if (u.endsWith(".pls", true)) { Toast.makeText(this, "Usa la URL directa del stream (no .pls)", Toast.LENGTH_LONG).show(); return }
+        if (!u.startsWith("http://") && !u.startsWith("https://")) { Toast.makeText(this, tr("The URL must start with http:// or https://", "La URL debe empezar con http:// o https://"), Toast.LENGTH_SHORT).show(); return }
+        if (u.endsWith(".pls", true)) { Toast.makeText(this, tr("Use the direct stream URL (not .pls)", "Usa la URL directa del stream (no .pls)"), Toast.LENGTH_LONG).show(); return }
         val name = uname.text.toString().trim().ifEmpty { Uri.parse(u).host ?: "Stream" }
-        val st = Station("u" + u.hashCode(), name, u, "Mi URL")
+        val st = Station("u" + u.hashCode(), name, u, tr("My URL", "Mi URL"))
         if (urls.none { it.url == u } && !playNow) { urls.add(st); save("urls", urls); selectTab(3) }
         if (playNow) playList(listOf(st), 0)
     }

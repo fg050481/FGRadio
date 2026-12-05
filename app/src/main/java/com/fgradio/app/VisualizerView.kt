@@ -20,6 +20,7 @@ import kotlin.random.Random
 class VisualizerView(ctx: Context) : View(ctx) {
 
     companion object {
+        val NAMES_EN = listOf("Bars", "Mirror", "Radial", "Area", "LED matrix", "Line", "Stars", "Spectrogram", "Pulse", "Dots", "Double wave", "Bubbles")
         val NAMES = listOf("Barras", "Espejo", "Radial", "Área", "Matriz LED", "Línea", "Estrellas", "Espectrograma", "Pulso", "Puntos", "Onda doble", "Burbujas")
     }
 

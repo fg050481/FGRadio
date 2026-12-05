@@ -48,9 +48,9 @@ val THEMES = listOf(
 )
 
 val BACKUP = listOf(
-    Station("b0", "SomaFM Groove Salad", "https://ice1.somafm.com/groovesalad-128-mp3", "Estados Unidos", "US", 128, "ambient, chill"),
-    Station("b1", "SomaFM Secret Agent", "https://ice1.somafm.com/secretagent-128-mp3", "Estados Unidos", "US", 128, "lounge"),
-    Station("b2", "SomaFM Defcon", "https://ice1.somafm.com/defcon-128-mp3", "Estados Unidos", "US", 128, "electronic"),
-    Station("b3", "Radio Paradise", "https://stream.radioparadise.com/mp3-128", "Estados Unidos", "US", 128, "eclectic, rock"),
-    Station("b4", "KEXP Seattle", "https://kexp.streamguys1.com/kexp160.aac", "Estados Unidos", "US", 160, "indie")
+    Station("b0", "SomaFM Groove Salad", "https://ice1.somafm.com/groovesalad-128-mp3", "United States", "US", 128, "ambient, chill"),
+    Station("b1", "SomaFM Secret Agent", "https://ice1.somafm.com/secretagent-128-mp3", "United States", "US", 128, "lounge"),
+    Station("b2", "SomaFM Defcon", "https://ice1.somafm.com/defcon-128-mp3", "United States", "US", 128, "electronic"),
+    Station("b3", "Radio Paradise", "https://stream.radioparadise.com/mp3-128", "United States", "US", 128, "eclectic, rock"),
+    Station("b4", "KEXP Seattle", "https://kexp.streamguys1.com/kexp160.aac", "United States", "US", 160, "indie")
 )
