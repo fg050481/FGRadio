@@ -68,8 +68,8 @@ class MainActivity : Activity() {
     private var cc = "US"
     private var es = false // UI language: English by default, Spanish optional
     private var loading = false
-    private var skin = 0 // 0 = default, 1 = cassette deck
-    private var cassette: CassetteView? = null
+    private var skin = 0 // 0 = default, 1 = cassette deck, 2 = studio reel
+    private var cassette: Deck? = null
     private var lastRun = 0L
     private lateinit var treeRow: LinearLayout
     private lateinit var treeInfo: TextView
@@ -129,7 +129,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         prefs = getSharedPreferences("fg", Context.MODE_PRIVATE)
         skin = prefs.getInt("skin", 0)
-        th = if (skin == 1) CASSETTE else THEMES[prefs.getInt("theme", 0).coerceIn(0, THEMES.size - 1)]
+        th = if (skin == 1) CASSETTE else if (skin == 2) REEL else THEMES[prefs.getInt("theme", 0).coerceIn(0, THEMES.size - 1)]
         cc = prefs.getString("cc", "US") ?: "US"
         es = prefs.getString("lang", "en") == "es"
         favs = load("favs"); files = load("files"); urls = load("urls")
@@ -202,7 +202,7 @@ class MainActivity : Activity() {
         val c = controller ?: return
         playBtn.text = if (c.playWhenReady && c.playbackState != Player.STATE_IDLE && c.playbackState != Player.STATE_ENDED) "⏸" else "▶"
         for (v in vizViews) v.playing = c.isPlaying
-        cassette?.let { it.playing = c.isPlaying; it.invalidate() }
+        cassette?.let { it.playing = c.isPlaying; (it as View).invalidate() }
         val item = c.currentMediaItem
         val station = item?.mediaMetadata?.title?.toString() ?: ""
         val now = c.mediaMetadata.title?.toString() ?: ""
@@ -560,6 +560,27 @@ class MainActivity : Activity() {
             val strip = LinearLayout(this).apply { background = bg(th.lcd, 8, Color.BLACK, 2); setPadding(dp(6), dp(4), dp(6), dp(4)) }
             strip.addView(viz, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(58)))
             card.addView(strip, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 8))
+        } else if (skin == 2) {
+            // ---- Studio reel skin: same views, reels + VU meters
+            marq.setTextColor(th.led); marq.textSize = 13f; marq.gravity = Gravity.CENTER_HORIZONTAL
+            song.setTextColor(th.txt); song.textSize = 11f; song.maxLines = 1; song.setPadding(0, 0, 0, 0); song.gravity = Gravity.CENTER_HORIZONTAL
+            song.ellipsize = TextUtils.TruncateAt.MARQUEE; song.isSingleLine = true; song.marqueeRepeatLimit = -1; song.isSelected = true
+            time.textSize = 20f; time.minWidth = 0; time.gravity = Gravity.CENTER; time.setShadowLayer(10f, 0f, 0f, th.led2)
+            stateTv.gravity = Gravity.CENTER; stateTv.textSize = 10f
+            val rv = ReelDeckView(this)
+            rv.spectrum = { viz.real }
+            val label = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(dp(4), 0, dp(4), 0) }
+            label.addView(marq, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            label.addView(song, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            val tbox = FrameLayout(this).apply { addView(time, FrameLayout.LayoutParams(-1, -1)) }
+            val sbox = FrameLayout(this).apply { addView(stateTv, FrameLayout.LayoutParams(-1, -1)) }
+            rv.labelBox = label; rv.timeBox = tbox; rv.stateBox = sbox
+            rv.addView(label); rv.addView(tbox); rv.addView(sbox)
+            cassette = rv
+            card.addView(rv, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            val strip = LinearLayout(this).apply { background = bg(th.lcd, 8, th.led2, 2); setPadding(dp(6), dp(4), dp(6), dp(4)) }
+            strip.addView(viz, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(58)))
+            card.addView(strip, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 8))
         } else {
             val lcd = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = bg(th.lcd, 8, Color.BLACK, 2); setPadding(dp(8), dp(6), dp(8), dp(6)) }
             val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
@@ -600,6 +621,12 @@ class MainActivity : Activity() {
             setTextColor(Color.parseColor("#2B2118"))
         }
         if (skin == 1) playBtn.setTextColor(Color.parseColor("#B3261E"))
+        if (skin == 2) for (i in 0 until ctrl.childCount) (ctrl.getChildAt(i) as TextView).apply {
+            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(Color.parseColor("#3C444C"), Color.parseColor("#22282D")))
+                .apply { cornerRadius = dp(4).toFloat(); setStroke(dp(2), Color.parseColor("#0C0F11")) }
+            setTextColor(Color.parseColor("#FF9A3C"))
+        }
+        if (skin == 2) playBtn.setTextColor(Color.parseColor("#5CFF7A"))
         card.addView(ctrl)
         root.addView(card, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 6))
 
@@ -710,13 +737,15 @@ class MainActivity : Activity() {
         val items = ArrayList<String>()
         items.add((if (skin == 0) "● " else "○ ") + tr("Default", "Predeterminado"))
         items.add((if (skin == 1) "● " else "○ ") + tr("Cassette deck 📼", "Casete 📼"))
+        items.add((if (skin == 2) "● " else "○ ") + tr("Studio reel 🎛", "Estudio de carretes 🎛"))
         if (skin == 0) items.add("🎨 " + tr("Change colors", "Cambiar colores"))
         android.app.AlertDialog.Builder(this).setTitle(tr("Skins", "Temas"))
             .setItems(items.toTypedArray()) { _, w ->
                 when (w) {
                     0 -> if (skin != 0) { prefs.edit().putInt("skin", 0).apply(); recreate() }
                     1 -> if (skin != 1) { prefs.edit().putInt("skin", 1).apply(); recreate() }
-                    2 -> { val n = (THEMES.indexOf(th) + 1) % THEMES.size; prefs.edit().putInt("theme", n).apply(); recreate() }
+                    2 -> if (skin != 2) { prefs.edit().putInt("skin", 2).apply(); recreate() }
+                    3 -> { val n = (THEMES.indexOf(th) + 1) % THEMES.size; prefs.edit().putInt("theme", n).apply(); recreate() }
                 }
             }.setNegativeButton(tr("Close", "Cerrar"), null).show()
     }

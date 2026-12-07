@@ -17,10 +17,10 @@ import kotlin.math.sin
  * (the tape moves from one reel to the other when a local file plays). The normal info views
  * (station, song, time, state) are placed inside it, so every feature keeps working.
  */
-class CassetteView(ctx: Context) : ViewGroup(ctx) {
+class CassetteView(ctx: Context) : ViewGroup(ctx), Deck {
 
-    var playing = false
-    var progress = 0.5f // 0..1: how much tape is on the right reel
+    override var playing = false
+    override var progress = 0.5f // 0..1: how much tape is on the right reel
 
     lateinit var labelBox: View   // station + song, on the paper label
     lateinit var timeBox: View    // counter window
