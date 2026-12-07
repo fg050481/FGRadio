@@ -10,16 +10,17 @@ data class Station(
     val cc: String = "",
     val bitrate: Int = 0,
     val tags: String = "",
-    val local: Boolean = false
+    val local: Boolean = false,
+    val state: String = ""
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("id", id).put("title", title).put("url", url).put("country", country)
-        .put("cc", cc).put("bitrate", bitrate).put("tags", tags).put("local", local)
+        .put("cc", cc).put("bitrate", bitrate).put("tags", tags).put("local", local).put("state", state)
 
     companion object {
         fun from(o: JSONObject) = Station(
             o.optString("id"), o.optString("title"), o.optString("url"), o.optString("country"),
-            o.optString("cc"), o.optInt("bitrate"), o.optString("tags"), o.optBoolean("local")
+            o.optString("cc"), o.optInt("bitrate"), o.optString("tags"), o.optBoolean("local"), o.optString("state")
         )
     }
 }
@@ -53,6 +54,9 @@ val CASSETTE = Theme("Cassette", c(0xFF2A1F17), c(0xFF3B2D22), c(0xFF6B5238), c(
 /** Palette of the "Studio reel" skin (graphite + copper + green LED). */
 val REEL = Theme("Studio", c(0xFF14171A), c(0xFF1F2428), c(0xFF444C55), c(0xFF050806), c(0xFF5CFF7A), c(0xFF2E9A44), c(0xFFE4E8EC), c(0xFF8C97A3), c(0xFF2F363D))
 
+/** Palette of the "Robo-head" skin (mint + teal). */
+val ROBOT = Theme("Robot", c(0xFF0F2623), c(0xFF17403A), c(0xFF2F6F63), c(0xFF05100E), c(0xFF7CF2C9), c(0xFF1FB58F), c(0xFFE3FFF7), c(0xFF7FB8AA), c(0xFF245A50))
+
 val BACKUP = listOf(
     Station("b0", "SomaFM Groove Salad", "https://ice1.somafm.com/groovesalad-128-mp3", "United States", "US", 128, "ambient, chill"),
     Station("b1", "SomaFM Secret Agent", "https://ice1.somafm.com/secretagent-128-mp3", "United States", "US", 128, "lounge"),
@@ -60,3 +64,13 @@ val BACKUP = listOf(
     Station("b3", "Radio Paradise", "https://stream.radioparadise.com/mp3-128", "United States", "US", 128, "eclectic, rock"),
     Station("b4", "KEXP Seattle", "https://kexp.streamguys1.com/kexp160.aac", "United States", "US", 160, "indie")
 )
+
+/** Region keys: "AR" = whole country, "AR:Mendoza" = one province/state of it. */
+fun ccOf(key: String) = key.substringBefore(':')
+fun stateOf(key: String) = if (key.contains(':')) key.substringAfter(':') else ""
+fun matchesRegion(s: Station, key: String): Boolean {
+    if (key.isEmpty()) return true
+    if (s.cc != ccOf(key)) return false
+    val st = stateOf(key)
+    return st.isEmpty() || s.state.equals(st, ignoreCase = true)
+}

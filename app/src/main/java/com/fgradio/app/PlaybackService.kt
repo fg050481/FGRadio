@@ -52,6 +52,7 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
+        AppLog.init(this, "PlaybackService")
 
         val http = DefaultHttpDataSource.Factory()
             .setUserAgent("FGRadio/1.0")
@@ -87,6 +88,7 @@ class PlaybackService : MediaSessionService() {
             }
 
             override fun onPlaybackStateChanged(state: Int) {
+                AppLog.i("service", "state=$state")
                 bufferingSince = if (state == Player.STATE_BUFFERING) SystemClock.elapsedRealtime() else 0L
                 if (state == Player.STATE_READY) errorRetries = 0
                 // A live stream that "ends" means the server closed it: reconnect.
@@ -97,6 +99,7 @@ class PlaybackService : MediaSessionService() {
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                AppLog.e("service", "player error ${error.errorCodeName} retry=$errorRetries: ${error.message}")
                 if (player.playWhenReady && errorRetries < 12) {
                     errorRetries++
                     val delay = minOf(2_000L * errorRetries, 10_000L)

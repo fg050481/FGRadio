@@ -45,7 +45,12 @@ object StationDb {
     @Synchronized fun add(list: List<Station>, now: Long): Int {
         var n = 0
         for (s in list) {
-            if (s.id.isEmpty() || map.containsKey(s.id)) continue
+            if (s.id.isEmpty()) continue
+            val old = map[s.id]
+            if (old != null) { // already known: only learn its province/state if it was missing
+                if (old.s.state.isEmpty() && s.state.isNotEmpty()) map[s.id] = Found(old.s.copy(state = s.state), old.at)
+                continue
+            }
             val nu = normUrl(s.url)
             if (!urls.add(nu)) continue
             map[s.id] = Found(s, now); n++
@@ -55,7 +60,7 @@ object StationDb {
 
     @Synchronized fun all(): List<Found> = map.values.toList()
     @Synchronized fun size() = map.size
-    @Synchronized fun countFor(cc: String) = map.values.count { it.s.cc == cc }
+    @Synchronized fun countFor(key: String) = map.values.count { matchesRegion(it.s, key) }
 
     @Synchronized fun clear(c: Context) { map.clear(); urls.clear(); file(c).delete() }
 
@@ -68,7 +73,7 @@ object StationDb {
 /** Plans which radio-browser queries to run so that every run reaches stations the previous runs did not. */
 object Discovery {
     private val SEEDS = listOf("pop", "rock", "news", "talk", "jazz", "classical", "electronic", "hip hop", "latin", "reggae", "country", "sports",
-        "blues", "metal", "oldies", "dance", "christian", "ambient", "folk", "world", "indie", "soul", "religion", "kids", "community", "80s", "90s", "top 40")
+        "kpop", "blues", "metal", "oldies", "dance", "christian", "ambient", "folk", "world", "indie", "soul", "religion", "kids", "community", "80s", "90s", "top 40")
 
     class Req(val path: String, val onDone: (Int) -> Unit)
 
@@ -76,7 +81,8 @@ object Discovery {
         val limit = 60
         val key = "$cc|${q.lowercase()}"
         val base = StringBuilder("/json/stations/search?limit=$limit&hidebroken=true")
-        if (cc.isNotEmpty()) base.append("&countrycode=").append(cc)
+        if (cc.isNotEmpty()) base.append("&countrycode=").append(ccOf(cc))
+        if (stateOf(cc).isNotEmpty()) base.append("&state=").append(java.net.URLEncoder.encode(stateOf(cc), "UTF-8"))
         val reqs = ArrayList<Req>()
 
         // 1) popularity ranking, next page each time (keeps going deeper)
@@ -94,7 +100,7 @@ object Discovery {
 
         // 3) genre expansion: tags seen in this country (or seeds), the least explored first
         val tagsKnown = HashMap<String, Int>()
-        for (f in StationDb.all()) if (cc.isEmpty() || f.s.cc == cc)
+        for (f in StationDb.all()) if (matchesRegion(f.s, cc))
             for (t in f.s.tags.split(",")) { val k = t.trim().lowercase(); if (k.length in 2..24) tagsKnown[k] = (tagsKnown[k] ?: 0) + 1 }
         val pool = (tagsKnown.keys + SEEDS).distinct()
         val ranked = pool.sortedBy { t -> p.getInt("tag_${cc}_$t", 0) * 1000 + (0..999).random() }
