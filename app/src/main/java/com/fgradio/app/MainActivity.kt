@@ -29,6 +29,7 @@ import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.widget.BaseAdapter
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ListView
@@ -67,6 +68,8 @@ class MainActivity : Activity() {
     private var cc = "US"
     private var es = false // UI language: English by default, Spanish optional
     private var loading = false
+    private var skin = 0 // 0 = default, 1 = cassette deck
+    private var cassette: CassetteView? = null
     private var lastRun = 0L
     private lateinit var treeRow: LinearLayout
     private lateinit var treeInfo: TextView
@@ -125,7 +128,8 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = getSharedPreferences("fg", Context.MODE_PRIVATE)
-        th = THEMES[prefs.getInt("theme", 0).coerceIn(0, THEMES.size - 1)]
+        skin = prefs.getInt("skin", 0)
+        th = if (skin == 1) CASSETTE else THEMES[prefs.getInt("theme", 0).coerceIn(0, THEMES.size - 1)]
         cc = prefs.getString("cc", "US") ?: "US"
         es = prefs.getString("lang", "en") == "es"
         favs = load("favs"); files = load("files"); urls = load("urls")
@@ -198,6 +202,7 @@ class MainActivity : Activity() {
         val c = controller ?: return
         playBtn.text = if (c.playWhenReady && c.playbackState != Player.STATE_IDLE && c.playbackState != Player.STATE_ENDED) "⏸" else "▶"
         for (v in vizViews) v.playing = c.isPlaying
+        cassette?.let { it.playing = c.isPlaying; it.invalidate() }
         val item = c.currentMediaItem
         val station = item?.mediaMetadata?.title?.toString() ?: ""
         val now = c.mediaMetadata.title?.toString() ?: ""
@@ -237,6 +242,7 @@ class MainActivity : Activity() {
                 val seekable = !streaming && dur != C.TIME_UNSET && dur > 0
                 seek.visibility = if (seekable) View.VISIBLE else View.GONE
                 if (seekable && !seeking) seek.progress = (c.currentPosition * 1000 / dur).toInt()
+                cassette?.progress = if (seekable) (c.currentPosition.toFloat() / dur).coerceIn(0f, 1f) else 0.5f
             }
             clock.text = clockFmt.format(Date())
             carClock?.text = clock.text
@@ -516,36 +522,56 @@ class MainActivity : Activity() {
             setOnClickListener { prefs.edit().putString("lang", if (es) "en" else "es").apply(); recreate() }
         })
         header.addView(button("🚗 AUTO", 10f) { openCar() }, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 0, 6))
-        header.addView(button("🎨", 12f) {
-            val n = (THEMES.indexOf(th) + 1) % THEMES.size
-            prefs.edit().putInt("theme", n).apply(); recreate()
-        }, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        header.addView(button("🎨", 12f) { skinDialog() }, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         root.addView(header)
 
         // player card
         val card = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = bg(th.panel, 14, th.edge); setPadding(dp(8), dp(8), dp(8), dp(8)) }
-        val lcd = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = bg(th.lcd, 8, Color.BLACK, 2); setPadding(dp(8), dp(6), dp(8), dp(6)) }
-        val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         time = tv("00:00", 32f, th.led, true).apply { typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD); minWidth = dp(104); setShadowLayer(14f, 0f, 0f, th.led2) }
-        top.addView(time)
-        val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         marq = tv(tr("FGRADIO — search a station or open your MP3s", "FGRADIO — busca una estación o abre tus MP3"), 13f, th.led, true).apply {
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD); isSingleLine = true
             ellipsize = TextUtils.TruncateAt.MARQUEE; marqueeRepeatLimit = -1; isSelected = true
         }
         stateTv = tv(tr("STOPPED", "DETENIDO"), 11f, th.led2).apply { typeface = Typeface.MONOSPACE }
-        info.addView(marq); info.addView(stateTv)
-        top.addView(info, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        lcd.addView(top)
         song = tv("", 20f, th.txt, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END; visibility = View.GONE; setPadding(0, dp(6), 0, 0) }
-        lcd.addView(song)
         viz = VisualizerView(this).apply {
             color = th.led; mode = prefs.getInt("vis", 0).coerceIn(0, VisualizerView.NAMES.size - 1)
             setOnClickListener { cycleVis() }
         }
         vizViews.add(viz)
-        lcd.addView(viz, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(96), 0f, 0, 6))
-        card.addView(lcd)
+        if (skin == 1) {
+            // ---- Cassette deck skin: same views, different body
+            val ink = Color.parseColor("#2B2118")
+            marq.setTextColor(ink); marq.textSize = 13f; marq.gravity = Gravity.CENTER_HORIZONTAL
+            song.setTextColor(Color.parseColor("#5A4630")); song.textSize = 12f; song.maxLines = 1; song.setPadding(0, 0, 0, 0); song.gravity = Gravity.CENTER_HORIZONTAL
+            song.ellipsize = TextUtils.TruncateAt.MARQUEE; song.isSingleLine = true; song.marqueeRepeatLimit = -1; song.isSelected = true
+            time.textSize = 15f; time.minWidth = 0; time.gravity = Gravity.CENTER; time.setShadowLayer(8f, 0f, 0f, th.led2)
+            stateTv.gravity = Gravity.CENTER; stateTv.setTextColor(Color.parseColor("#C9B48A")); stateTv.textSize = 10f
+            val cv = CassetteView(this)
+            val label = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER }
+            label.addView(marq, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            label.addView(song, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            val tbox = FrameLayout(this).apply { addView(time, FrameLayout.LayoutParams(-1, -1)) }
+            val sbox = FrameLayout(this).apply { addView(stateTv, FrameLayout.LayoutParams(-1, -1)) }
+            cv.labelBox = label; cv.timeBox = tbox; cv.stateBox = sbox
+            cv.addView(label); cv.addView(tbox); cv.addView(sbox)
+            cassette = cv
+            card.addView(cv, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            val strip = LinearLayout(this).apply { background = bg(th.lcd, 8, Color.BLACK, 2); setPadding(dp(6), dp(4), dp(6), dp(4)) }
+            strip.addView(viz, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(58)))
+            card.addView(strip, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 8))
+        } else {
+            val lcd = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = bg(th.lcd, 8, Color.BLACK, 2); setPadding(dp(8), dp(6), dp(8), dp(6)) }
+            val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+            top.addView(time)
+            val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            info.addView(marq); info.addView(stateTv)
+            top.addView(info, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            lcd.addView(top)
+            lcd.addView(song)
+            lcd.addView(viz, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(96), 0f, 0, 6))
+            card.addView(lcd)
+        }
 
         seek = SeekBar(this).apply {
             max = 1000; visibility = View.GONE
@@ -568,6 +594,12 @@ class MainActivity : Activity() {
         cb("⏹", 1f) { controller?.stop() }
         cb("⏭", 1f) { controller?.let { if (it.mediaItemCount > 0) it.seekToNextMediaItem() } }
         cb("⏏", 1f) { pickFiles() }
+        if (skin == 1) for (i in 0 until ctrl.childCount) (ctrl.getChildAt(i) as TextView).apply {
+            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(Color.parseColor("#CFC7B6"), Color.parseColor("#8E8578")))
+                .apply { cornerRadius = dp(5).toFloat(); setStroke(dp(2), Color.parseColor("#3A342D")) }
+            setTextColor(Color.parseColor("#2B2118"))
+        }
+        if (skin == 1) playBtn.setTextColor(Color.parseColor("#B3261E"))
         card.addView(ctrl)
         root.addView(card, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 6))
 
@@ -672,6 +704,21 @@ class MainActivity : Activity() {
         d.setOnDismissListener { vizViews.remove(cv); car = null; carSong = null; carStation = null; carPlay = null; carClock = null }
         d.show(); car = d
         refreshPlayerUi()
+    }
+
+    private fun skinDialog() {
+        val items = ArrayList<String>()
+        items.add((if (skin == 0) "● " else "○ ") + tr("Default", "Predeterminado"))
+        items.add((if (skin == 1) "● " else "○ ") + tr("Cassette deck 📼", "Casete 📼"))
+        if (skin == 0) items.add("🎨 " + tr("Change colors", "Cambiar colores"))
+        android.app.AlertDialog.Builder(this).setTitle(tr("Skins", "Temas"))
+            .setItems(items.toTypedArray()) { _, w ->
+                when (w) {
+                    0 -> if (skin != 0) { prefs.edit().putInt("skin", 0).apply(); recreate() }
+                    1 -> if (skin != 1) { prefs.edit().putInt("skin", 1).apply(); recreate() }
+                    2 -> { val n = (THEMES.indexOf(th) + 1) % THEMES.size; prefs.edit().putInt("theme", n).apply(); recreate() }
+                }
+            }.setNegativeButton(tr("Close", "Cerrar"), null).show()
     }
 
     private fun cycleVis() {

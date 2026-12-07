@@ -47,6 +47,9 @@ val THEMES = listOf(
     Theme("Mono", c(0xFF0A0A0A), c(0xFF1C1C1C), c(0xFF555555), c(0xFF000000), c(0xFFFFFFFF), c(0xFF888888), c(0xFFEEEEEE), c(0xFF999999), c(0xFF333333))
 )
 
+/** Palette of the "Cassette deck" skin (dark wood + amber). */
+val CASSETTE = Theme("Cassette", c(0xFF2A1F17), c(0xFF3B2D22), c(0xFF6B5238), c(0xFF0E0B08), c(0xFFFFB030), c(0xFF9A6A1A), c(0xFFF1E6D0), c(0xFFB09A7A), c(0xFF5A4630))
+
 val BACKUP = listOf(
     Station("b0", "SomaFM Groove Salad", "https://ice1.somafm.com/groovesalad-128-mp3", "United States", "US", 128, "ambient, chill"),
     Station("b1", "SomaFM Secret Agent", "https://ice1.somafm.com/secretagent-128-mp3", "United States", "US", 128, "lounge"),
