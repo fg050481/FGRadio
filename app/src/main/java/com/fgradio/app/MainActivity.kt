@@ -67,6 +67,12 @@ class MainActivity : Activity() {
     private var cc = "US"
     private var es = false // UI language: English by default, Spanish optional
     private var loading = false
+    private var lastRun = 0L
+    private lateinit var treeRow: LinearLayout
+    private lateinit var treeInfo: TextView
+    private lateinit var treeList: ListView
+    private val treeAdapter = TreeAdapter()
+    private val expanded = HashSet<String>()
     private var dirty = false
 
     // views
@@ -123,11 +129,14 @@ class MainActivity : Activity() {
         cc = prefs.getString("cc", "US") ?: "US"
         es = prefs.getString("lang", "en") == "es"
         favs = load("favs"); files = load("files"); urls = load("urls")
+        StationDb.load(this)
+        lastRun = prefs.getLong("lastRun", 0L)
 
         buildUi()
         askPermissions()
         connect()
-        loadStations()
+        showFromDb()
+        if (StationDb.countFor(cc) < 20) loadStations()
         ui.post(ticker)
     }
 
@@ -341,42 +350,73 @@ class MainActivity : Activity() {
 
     private var reqId = 0
 
+    private fun parseStations(body: String): List<Station> {
+        val out = ArrayList<Station>()
+        try {
+            val arr = JSONArray(body)
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val url = o.optString("url_resolved").ifEmpty { o.optString("url") }
+                if (url.isEmpty()) continue
+                out.add(Station(
+                    o.optString("stationuuid"), o.optString("name").trim().ifEmpty { tr("Unnamed", "Sin nombre") }, url,
+                    o.optString("country"), o.optString("countrycode"), o.optInt("bitrate"),
+                    o.optString("tags").split(",").map { it.trim() }.filter { it.isNotEmpty() }.take(3).joinToString(", ")
+                ))
+            }
+        } catch (e: Exception) { }
+        return out
+    }
+
+    /** Shows what is already known (saved) for the chosen country / search text: newest finds first. */
+    private fun showFromDb() {
+        val q = search.text.toString().trim().lowercase()
+        val list = StationDb.all().filter { f ->
+            (cc.isEmpty() || f.s.cc == cc) && (q.isEmpty() || f.s.title.lowercase().contains(q) || f.s.tags.lowercase().contains(q) || f.s.country.lowercase().contains(q))
+        }
+        val sorted = list.filter { it.at >= lastRun && lastRun > 0 }.sortedBy { it.at } + list.filter { !(it.at >= lastRun && lastRun > 0) }
+        radio = sorted.map { it.s }.toMutableList()
+        if (!loading) {
+            msg.visibility = if (radio.isEmpty() && tab == 0) View.VISIBLE else View.GONE
+            if (radio.isEmpty()) msg.text = tr("Nothing saved yet here — tap ↻ to discover stations.", "Aún no hay nada guardado aquí — toca ↻ para descubrir estaciones.")
+        }
+        adapter.notifyDataSetChanged(); treeAdapter.rebuild()
+    }
+
+    private fun isNewStation(id: String): Boolean = lastRun > 0 && StationDb.all().any { it.s.id == id && it.at >= lastRun }
+
+    /** Each run asks the directory for different slices (next page, random, genres) and ADDS only stations not seen before. */
     private fun loadStations() {
         val my = ++reqId
-        loading = true; dirty = false; refreshBtn.setBackgroundColor(Color.TRANSPARENT); styleRefresh()
-        msg.visibility = View.VISIBLE; msg.text = tr("Searching stations…", "Buscando estaciones…")
+        loading = true; dirty = false; styleRefresh()
+        msg.visibility = View.VISIBLE; msg.text = tr("Discovering new stations…", "Descubriendo estaciones nuevas…")
         val q = search.text.toString().trim()
         val code = cc
         Thread {
-            var res: List<Station>? = null
-            val sb = StringBuilder("/json/stations/search?limit=60&hidebroken=true&order=clickcount&reverse=true")
-            if (q.isNotEmpty()) sb.append("&name=").append(URLEncoder.encode(q, "UTF-8"))
-            if (code.isNotEmpty()) sb.append("&countrycode=").append(code)
-            val body = httpGet(sb.toString())
-            if (body != null) {
-                try {
-                    val arr = JSONArray(body); val out = ArrayList<Station>()
-                    for (i in 0 until arr.length()) {
-                        val o = arr.getJSONObject(i)
-                        val url = o.optString("url_resolved").ifEmpty { o.optString("url") }
-                        if (url.isEmpty()) continue
-                        out.add(Station(
-                            o.optString("stationuuid"), o.optString("name").trim().ifEmpty { tr("Unnamed", "Sin nombre") }, url,
-                            o.optString("country"), o.optString("countrycode"), o.optInt("bitrate"),
-                            o.optString("tags").split(",").take(3).joinToString(", ")
-                        ))
-                    }
-                    res = out
-                } catch (e: Exception) { }
-            }
+            val startAt = System.currentTimeMillis()
+            val reqs = Discovery.plan(prefs, code, q)
+            val results = arrayOfNulls<List<Station>>(reqs.size)
+            val ths = reqs.mapIndexed { i, r -> Thread { val b = httpGet(r.path); if (b != null) results[i] = parseStations(b) }.also { it.start() } }
+            ths.forEach { try { it.join(30000) } catch (e: Exception) { } }
+            var reached = false; var added = 0
+            val merged = ArrayList<Station>()
+            for ((i, r) in reqs.withIndex()) { val l = results[i]; if (l != null) { reached = true; r.onDone(l.size); merged.addAll(l) } }
+            if (reached) { added = StationDb.add(merged, startAt); StationDb.save(this); prefs.edit().putLong("lastRun", startAt).apply() }
             runOnUiThread {
-                if (my != reqId) return@runOnUiThread // a newer request replaced this one
+                if (my != reqId) return@runOnUiThread
                 loading = false
-                if (res != null) { radio = res.toMutableList(); msg.visibility = if (radio.isEmpty()) View.VISIBLE else View.GONE
-                    if (radio.isEmpty()) msg.text = tr("No results. Try another search or country.", "Sin resultados. Prueba otra búsqueda o país.") }
-                else { radio = BACKUP.toMutableList(); msg.visibility = View.VISIBLE
-                    msg.text = tr("⚠ Could not reach the radio directory. Check your internet and tap ↻. Backup stations for now:", "⚠ No pude conectar con el directorio de radios. Revisa tu internet y toca ↻. Mientras tanto, estaciones de respaldo:") }
-                adapter.notifyDataSetChanged()
+                if (reached) lastRun = startAt
+                showFromDb()
+                val inCountry = if (code.isEmpty()) StationDb.size() else StationDb.countFor(code)
+                if (!reached) {
+                    if (radio.isEmpty()) { radio = BACKUP.toMutableList(); adapter.notifyDataSetChanged() }
+                    msg.visibility = View.VISIBLE
+                    msg.text = tr("⚠ Could not reach the radio directory. Check your internet and tap ↻. Showing what is saved.", "⚠ No pude conectar con el directorio de radios. Revisa tu internet y toca ↻. Mostrando lo guardado.")
+                } else {
+                    msg.visibility = View.VISIBLE
+                    msg.text = tr("+$added new · $inCountry saved here · ${StationDb.size()} in total. Tap ↻ again for more.",
+                        "+$added nuevas · $inCountry guardadas aquí · ${StationDb.size()} en total. Toca ↻ otra vez para más.")
+                }
             }
         }.start()
     }
@@ -533,7 +573,7 @@ class MainActivity : Activity() {
 
         // tabs
         val tabs = LinearLayout(this)
-        val names = listOf("RADIO", "FAV", "MP3", "URLS", "EQ")
+        val names = listOf("RADIO", "FAV", "MP3", "URLS", "EQ", "🌳")
         tabViews = names.mapIndexed { i, n ->
             tv(n, 11f, th.mut, true).apply { gravity = Gravity.CENTER; setPadding(0, dp(10), 0, dp(10)); setOnClickListener { selectTab(i) } }
                 .also { tabs.addView(it, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f, 2, 0, 2)) }
@@ -546,10 +586,10 @@ class MainActivity : Activity() {
         searchRow = LinearLayout(this)
         search = edit(tr("Search station, genre or city…", "Buscar estación, género o ciudad…")).apply {
             imeOptions = EditorInfo.IME_ACTION_SEARCH
-            setOnEditorActionListener { _, a, _ -> if (a == EditorInfo.IME_ACTION_SEARCH) { loadStations(); true } else false }
+            setOnEditorActionListener { _, a, _ -> if (a == EditorInfo.IME_ACTION_SEARCH) { showFromDb(); loadStations(); true } else false }
         }
         searchRow.addView(search, lp(0, dp(44), 1f))
-        searchRow.addView(button(tr("SEARCH", "BUSCAR"), 12f) { loadStations() }, lp(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44), 0f, 6))
+        searchRow.addView(button(tr("SEARCH", "BUSCAR"), 12f) { showFromDb(); loadStations() }, lp(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44), 0f, 6))
         refreshBtn = button("↻", 20f) { loadStations() }
         searchRow.addView(refreshBtn, lp(dp(46), dp(44), 0f, 6))
         pane.addView(searchRow)
@@ -581,6 +621,16 @@ class MainActivity : Activity() {
 
         eqPane = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE; setPadding(dp(4), dp(4), dp(4), dp(4)) }
         pane.addView(eqPane, lp(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        treeRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; visibility = View.GONE }
+        treeInfo = tv("", 12f, th.mut)
+        treeRow.addView(treeInfo, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        treeRow.addView(button(tr("+ DISCOVER", "+ DESCUBRIR"), 12f) { loadStations() }, lp(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40), 0f, 6))
+        pane.addView(treeRow, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 0, 0, 4))
+        treeList = ListView(this).apply {
+            divider = null; selector = android.graphics.drawable.ColorDrawable(Color.TRANSPARENT); adapter = treeAdapter; visibility = View.GONE
+        }
+        pane.addView(treeList, lp(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         listView = ListView(this).apply {
             divider = null; selector = android.graphics.drawable.ColorDrawable(Color.TRANSPARENT); adapter = this@MainActivity.adapter
@@ -646,7 +696,8 @@ class MainActivity : Activity() {
                 setPadding(dp(12), dp(7), dp(12), dp(7))
                 setOnClickListener {
                     cc = code; prefs.edit().putString("cc", cc).apply(); buildChips()
-                    loadStations() // picking a country refreshes the list right away
+                    showFromDb()
+                    if (StationDb.countFor(cc) < 40) loadStations() // new country: fetch its first stations right away
                 }
             }, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 0, 6))
         }
@@ -663,14 +714,17 @@ class MainActivity : Activity() {
         chipsScroll.visibility = if (i == 0) View.VISIBLE else View.GONE
         urlForm.visibility = if (i == 3) View.VISIBLE else View.GONE
         addRow.visibility = if (i == 2) View.VISIBLE else View.GONE
-        listView.visibility = if (i == 4) View.GONE else View.VISIBLE
+        listView.visibility = if (i >= 4) View.GONE else View.VISIBLE
+        treeRow.visibility = if (i == 5) View.VISIBLE else View.GONE
+        treeList.visibility = if (i == 5) View.VISIBLE else View.GONE
+        if (i == 5) treeAdapter.rebuild()
         eqPane.visibility = if (i == 4) View.VISIBLE else View.GONE
         msg.visibility = View.GONE
         if (i == 4) buildEq()
         if (i == 1 && favs.isEmpty()) { msg.visibility = View.VISIBLE; msg.text = tr("No favorites yet.\nTap ☆ on a station to save it.", "Aún no tienes favoritas.\nToca ☆ en una estación para guardarla.") }
         if (i == 2 && files.isEmpty()) { msg.visibility = View.VISIBLE; msg.text = tr("Tap + MP3 to add music from your phone.", "Toca + MP3 para agregar música de tu teléfono.") }
         if (i == 3 && urls.isEmpty()) { msg.visibility = View.VISIBLE; msg.text = tr("Paste any stream URL (MP3, AAC, HLS) and save it.", "Pega la URL de cualquier stream (MP3, AAC, HLS) y guárdala.") }
-        if (i == 0 && radio.isEmpty() && !loading) { msg.visibility = View.VISIBLE; msg.text = tr("Tap ↻ to load stations.", "Toca ↻ para cargar estaciones.") }
+        if (i == 0 && radio.isEmpty() && !loading) { msg.visibility = View.VISIBLE; msg.text = tr("Tap ↻ to discover stations.", "Toca ↻ para descubrir estaciones.") }
         adapter.notifyDataSetChanged()
     }
 
@@ -754,7 +808,7 @@ class MainActivity : Activity() {
             row.addView(tv(if (s.local) "🎵" else flag(s.cc), 22f).apply { gravity = Gravity.CENTER }, lp(dp(42), ViewGroup.LayoutParams.WRAP_CONTENT))
             val col = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
             col.addView(tv(s.title, 15f, if (current) th.led else th.txt).apply { isSingleLine = true; ellipsize = TextUtils.TruncateAt.END })
-            val sub = (if (s.country.isNotEmpty()) s.country else "") + (if (s.bitrate > 0) " · ${s.bitrate}k" else "") + (if (s.tags.isNotEmpty()) " · ${s.tags}" else "")
+            val sub = (if (tab == 0 && isNewStation(s.id)) "🆕 " else "") + (if (s.country.isNotEmpty()) s.country else "") + (if (s.bitrate > 0) " · ${s.bitrate}k" else "") + (if (s.tags.isNotEmpty()) " · ${s.tags}" else "")
             col.addView(tv(sub, 11f, th.mut).apply { isSingleLine = true; ellipsize = TextUtils.TruncateAt.END })
             row.addView(col, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             val delTab = tab == 2 || tab == 3
@@ -770,6 +824,63 @@ class MainActivity : Activity() {
                 }
             }
             row.addView(act)
+            return row
+        }
+    }
+
+    /** Country → genre → station tree of everything found so far (saved between runs). */
+    inner class TreeAdapter : BaseAdapter() {
+        inner class Row(val type: Int, val key: String, val label: String, val count: Int, val fresh: Int, val s: Station? = null, val list: List<Station> = emptyList(), val idx: Int = 0)
+        private var rows = listOf<Row>()
+
+        fun rebuild() {
+            val all = StationDb.all()
+            val out = ArrayList<Row>()
+            val byCountry = all.groupBy { if (it.s.country.isNotEmpty()) it.s.country else "?" }.entries.sortedByDescending { it.value.size }
+            for ((country, fs) in byCountry) {
+                val ck = "c:$country"
+                val fresh = fs.count { lastRun > 0 && it.at >= lastRun }
+                out.add(Row(0, ck, (fs.first().s.cc.takeIf { it.length == 2 }?.let { flag(it) } ?: "📻") + " " + country, fs.size, fresh))
+                if (ck !in expanded) continue
+                val byGenre = fs.groupBy { StationDb.genre(it.s) }.entries.sortedByDescending { it.value.size }
+                for ((g, gs) in byGenre) {
+                    val gk = "$ck/g:$g"
+                    val gf = gs.count { lastRun > 0 && it.at >= lastRun }
+                    out.add(Row(1, gk, g, gs.size, gf))
+                    if (gk !in expanded) continue
+                    val sorted = gs.sortedByDescending { it.at }.map { it.s }
+                    sorted.forEachIndexed { i, s -> out.add(Row(2, "s:${s.id}", s.title, 0, if (lastRun > 0 && StationDb.all().any { it.s.id == s.id && it.at >= lastRun }) 1 else 0, s, sorted, i)) }
+                }
+            }
+            rows = out
+            treeInfo.text = tr("${all.size} stations · ${byCountry.size} countries", "${all.size} estaciones · ${byCountry.size} países") +
+                (if (lastRun > 0) " · " + tr("${all.count { it.at >= lastRun }} new in last run", "${all.count { it.at >= lastRun }} nuevas en la última") else "")
+            notifyDataSetChanged()
+        }
+
+        override fun getCount() = rows.size
+        override fun getItem(position: Int) = rows[position]
+        override fun getItemId(position: Int) = position.toLong()
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
+            val r = rows[position]
+            val row = LinearLayout(this@MainActivity).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(8 + r.type * 18), dp(9), dp(8), dp(9)) }
+            if (r.type == 2) row.background = bg(Color.TRANSPARENT, 8)
+            val arrow = if (r.type == 2) "♪" else if (r.key in expanded) "▾" else "▸"
+            row.addView(tv(arrow, 16f, th.led, true), lp(dp(24), ViewGroup.LayoutParams.WRAP_CONTENT))
+            val label = tv(r.label, if (r.type == 0) 15f else 14f, if (r.type == 2) th.txt else th.led, r.type != 2).apply { isSingleLine = true; ellipsize = TextUtils.TruncateAt.END }
+            row.addView(label, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            if (r.type < 2) row.addView(tv((if (r.fresh > 0) "🆕${r.fresh}  " else "") + r.count, 12f, th.mut))
+            else {
+                if (r.fresh > 0) row.addView(tv("🆕", 12f, th.mut))
+                row.addView(tv(if (isFav(r.s!!)) "★" else "☆", 20f, if (isFav(r.s)) Color.parseColor("#FFCC33") else th.mut).apply {
+                    setPadding(dp(12), dp(2), dp(8), dp(2)); isFocusable = false
+                    setOnClickListener { val s = r.s; if (isFav(s)) favs.removeAll { it.id == s.id } else favs.add(s); save("favs", favs); notifyDataSetChanged() }
+                })
+            }
+            row.setOnClickListener {
+                if (r.type == 2) playList(r.list, r.idx)
+                else { if (r.key in expanded) expanded.remove(r.key) else expanded.add(r.key); rebuild() }
+            }
             return row
         }
     }

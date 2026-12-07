@@ -1,0 +1,110 @@
+package com.fgradio.app
+
+import android.content.Context
+import android.content.SharedPreferences
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+/** Every station ever found is kept here (file in app storage). Each discovery run only ADDS new ones. */
+object StationDb {
+    class Found(val s: Station, val at: Long)
+
+    private val map = LinkedHashMap<String, Found>()
+    private val urls = HashSet<String>()
+    private var loaded = false
+
+    private fun file(c: Context) = File(c.filesDir, "found_stations.json")
+    private fun normUrl(u: String) = u.lowercase().removePrefix("https://").removePrefix("http://").trimEnd('/')
+
+    @Synchronized fun load(c: Context) {
+        if (loaded) return
+        loaded = true
+        try {
+            val f = file(c); if (!f.exists()) return
+            val arr = JSONArray(f.readText())
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val s = Station.from(o)
+                if (s.id.isEmpty() || s.url.isEmpty()) continue
+                map[s.id] = Found(s, o.optLong("at")); urls.add(normUrl(s.url))
+            }
+        } catch (e: Exception) { }
+    }
+
+    @Synchronized fun save(c: Context) {
+        try {
+            val arr = JSONArray()
+            for (f in map.values) arr.put(f.s.toJson().put("at", f.at))
+            val tmp = File(c.filesDir, "found_stations.tmp"); tmp.writeText(arr.toString())
+            tmp.renameTo(file(c))
+        } catch (e: Exception) { }
+    }
+
+    /** Adds stations that are not known yet; returns how many were new. */
+    @Synchronized fun add(list: List<Station>, now: Long): Int {
+        var n = 0
+        for (s in list) {
+            if (s.id.isEmpty() || map.containsKey(s.id)) continue
+            val nu = normUrl(s.url)
+            if (!urls.add(nu)) continue
+            map[s.id] = Found(s, now); n++
+        }
+        return n
+    }
+
+    @Synchronized fun all(): List<Found> = map.values.toList()
+    @Synchronized fun size() = map.size
+    @Synchronized fun countFor(cc: String) = map.values.count { it.s.cc == cc }
+
+    @Synchronized fun clear(c: Context) { map.clear(); urls.clear(); file(c).delete() }
+
+    fun genre(s: Station): String {
+        val t = s.tags.split(",").map { it.trim().lowercase() }.firstOrNull { it.length >= 2 } ?: return "other"
+        return t.take(24)
+    }
+}
+
+/** Plans which radio-browser queries to run so that every run reaches stations the previous runs did not. */
+object Discovery {
+    private val SEEDS = listOf("pop", "rock", "news", "talk", "jazz", "classical", "electronic", "hip hop", "latin", "reggae", "country", "sports",
+        "blues", "metal", "oldies", "dance", "christian", "ambient", "folk", "world", "indie", "soul", "religion", "kids", "community", "80s", "90s", "top 40")
+
+    class Req(val path: String, val onDone: (Int) -> Unit)
+
+    fun plan(p: SharedPreferences, cc: String, q: String): List<Req> {
+        val limit = 60
+        val key = "$cc|${q.lowercase()}"
+        val base = StringBuilder("/json/stations/search?limit=$limit&hidebroken=true")
+        if (cc.isNotEmpty()) base.append("&countrycode=").append(cc)
+        val reqs = ArrayList<Req>()
+
+        // 1) popularity ranking, next page each time (keeps going deeper)
+        val off = p.getInt("off_$key", 0)
+        val main = StringBuilder(base)
+        if (q.isNotEmpty()) main.append("&name=").append(java.net.URLEncoder.encode(q, "UTF-8"))
+        main.append("&order=clickcount&reverse=true&offset=").append(off)
+        reqs.add(Req(main.toString()) { n -> p.edit().putInt("off_$key", if (n < limit) 0 else off + limit).apply() })
+
+        // 2) random sample: different stations on every run
+        val rnd = StringBuilder(base)
+        if (q.isNotEmpty()) rnd.append("&name=").append(java.net.URLEncoder.encode(q, "UTF-8"))
+        rnd.append("&order=random")
+        reqs.add(Req(rnd.toString()) { })
+
+        // 3) genre expansion: tags seen in this country (or seeds), the least explored first
+        val tagsKnown = HashMap<String, Int>()
+        for (f in StationDb.all()) if (cc.isEmpty() || f.s.cc == cc)
+            for (t in f.s.tags.split(",")) { val k = t.trim().lowercase(); if (k.length in 2..24) tagsKnown[k] = (tagsKnown[k] ?: 0) + 1 }
+        val pool = (tagsKnown.keys + SEEDS).distinct()
+        val ranked = pool.sortedBy { t -> p.getInt("tag_${cc}_$t", 0) * 1000 + (0..999).random() }
+        val tags = if (q.isNotEmpty()) listOf(q.lowercase()) else ranked.take(2)
+        for (t in tags) {
+            val k = "tag_${cc}_$t"; val o = p.getInt(k, 0)
+            val sb = StringBuilder(base).append("&tag=").append(java.net.URLEncoder.encode(t, "UTF-8"))
+                .append("&order=clickcount&reverse=true&offset=").append(o * limit)
+            reqs.add(Req(sb.toString()) { n -> p.edit().putInt(k, if (n < limit) 0 else o + 1).apply() })
+        }
+        return reqs
+    }
+}
