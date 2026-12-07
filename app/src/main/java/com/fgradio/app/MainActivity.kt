@@ -202,7 +202,7 @@ class MainActivity : Activity() {
         val c = controller ?: return
         playBtn.text = if (c.playWhenReady && c.playbackState != Player.STATE_IDLE && c.playbackState != Player.STATE_ENDED) "⏸" else "▶"
         for (v in vizViews) v.playing = c.isPlaying
-        cassette?.let { it.playing = c.isPlaying; (it as View).invalidate() }
+        cassette?.let { it.playing = c.isPlaying }
         val item = c.currentMediaItem
         val station = item?.mediaMetadata?.title?.toString() ?: ""
         val now = c.mediaMetadata.title?.toString() ?: ""
@@ -541,9 +541,9 @@ class MainActivity : Activity() {
         vizViews.add(viz)
         if (skin == 1) {
             // ---- Cassette deck skin: same views, different body
-            val ink = Color.parseColor("#2B2118")
-            marq.setTextColor(ink); marq.textSize = 13f; marq.gravity = Gravity.CENTER_HORIZONTAL
-            song.setTextColor(Color.parseColor("#5A4630")); song.textSize = 12f; song.maxLines = 1; song.setPadding(0, 0, 0, 0); song.gravity = Gravity.CENTER_HORIZONTAL
+            val ink = Color.parseColor("#2B3C8F") // blue pen on the index label
+            marq.setTextColor(ink); marq.textSize = 17f; marq.gravity = Gravity.CENTER; marq.typeface = Typeface.create("cursive", Typeface.NORMAL)
+            song.setTextColor(Color.parseColor("#4A4A4A")); song.textSize = 11f; song.maxLines = 1; song.setPadding(0, 0, 0, 0); song.gravity = Gravity.CENTER
             song.ellipsize = TextUtils.TruncateAt.MARQUEE; song.isSingleLine = true; song.marqueeRepeatLimit = -1; song.isSelected = true
             time.textSize = 15f; time.minWidth = 0; time.gravity = Gravity.CENTER; time.setShadowLayer(8f, 0f, 0f, th.led2)
             stateTv.gravity = Gravity.CENTER; stateTv.setTextColor(Color.parseColor("#C9B48A")); stateTv.textSize = 10f
@@ -555,8 +555,21 @@ class MainActivity : Activity() {
             val sbox = FrameLayout(this).apply { addView(stateTv, FrameLayout.LayoutParams(-1, -1)) }
             cv.labelBox = label; cv.timeBox = tbox; cv.stateBox = sbox
             cv.addView(label); cv.addView(tbox); cv.addView(sbox)
-            cassette = cv
-            card.addView(cv, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            val mL = LedMeterView(this, true).apply { spectrum = { viz.real } }
+            val mR = LedMeterView(this, false).apply { spectrum = { viz.real } }
+            cassette = object : Deck {
+                override var playing: Boolean
+                    get() = cv.playing
+                    set(v) { cv.playing = v; mL.playing = v; mR.playing = v; cv.invalidate(); mL.invalidate(); mR.invalidate() }
+                override var progress: Float
+                    get() = cv.progress
+                    set(v) { cv.progress = v }
+            }
+            val rowC = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+            rowC.addView(mL, lp(dp(22), ViewGroup.LayoutParams.MATCH_PARENT, 0f, 0, 2, 4, 2))
+            rowC.addView(cv, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            rowC.addView(mR, lp(dp(22), ViewGroup.LayoutParams.MATCH_PARENT, 0f, 4, 2, 0, 2))
+            card.addView(rowC, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             val strip = LinearLayout(this).apply { background = bg(th.lcd, 8, Color.BLACK, 2); setPadding(dp(6), dp(4), dp(6), dp(4)) }
             strip.addView(viz, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(58)))
             card.addView(strip, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 8))
