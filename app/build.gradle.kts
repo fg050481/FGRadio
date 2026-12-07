@@ -13,6 +13,8 @@ android {
         targetSdk = 34
         versionCode = 1
         versionName = "1.0"
+        applicationIdSuffix = ".cc"
+        manifestPlaceholders["appLabel"] = "FGRadio CC"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
 
