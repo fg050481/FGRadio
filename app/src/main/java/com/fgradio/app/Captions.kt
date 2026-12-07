@@ -259,10 +259,10 @@ class Captions(private val act: Activity, private val prefs: android.content.Sha
     private fun startSpeech() {
         mode = 2; refreshChips()
         finals.clear(); partial = ""; xlatOut = ""; xlatPending = null
-        if (Build.VERSION.SDK_INT < 33) { show(tr("Speech captions need Android 13 or newer.", "Los subtítulos de voz requieren Android 13 o superior.")); return }
+        if (!SpeechRecognizer.isRecognitionAvailable(act)) { show(tr("No speech recognizer installed on this phone (install / enable the Google app).", "Este teléfono no tiene reconocimiento de voz (instala o activa la app de Google).")); return }
         if (act.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) { show(tr("Allow the microphone permission to caption speech.", "Permite el micrófono para subtitular voz.")); return }
         val lang = effectiveLang()
-        show(tr("Listening… ($lang)", "Escuchando… ($lang)"))
+        show(if (Build.VERSION.SDK_INT >= 33) tr("Listening… ($lang)", "Escuchando… ($lang)") else tr("Listening through the microphone… ($lang)", "Escuchando por el micrófono… ($lang)"))
         speech = SpeechRunner(lang).also { it.start() }
     }
 
@@ -323,14 +323,17 @@ class Captions(private val act: Activity, private val prefs: android.content.Sha
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                    putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, readFd)
-                    putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
-                    putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
-                    putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, 16000)
-                    putExtra(RecognizerIntent.EXTRA_SEGMENTED_SESSION, true)
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, readFd)
+                        putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
+                        putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
+                        putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, 16000)
+                        putExtra(RecognizerIntent.EXTRA_SEGMENTED_SESSION, true)
+                    }
                 }
-                writerAlive = true
-                Thread {
+                writerAlive = Build.VERSION.SDK_INT >= 33 // older Android: the recognizer listens to the microphone instead
+                if (!writerAlive) { try { readFd.close(); writeFd.close() } catch (e: Exception) { } }
+                if (writerAlive) Thread {
                     val os = ParcelFileDescriptor.AutoCloseOutputStream(writeFd)
                     try {
                         while (writerAlive && running) {
