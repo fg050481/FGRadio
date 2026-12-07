@@ -67,6 +67,8 @@ class MainActivity : Activity() {
     private var cc = "US"
     private var es = false // UI language: English by default, Spanish optional
     private var loading = false
+    private lateinit var captions: Captions
+    private var carCap: TextView? = null
     private var lastRun = 0L
     private lateinit var treeRow: LinearLayout
     private lateinit var treeInfo: TextView
@@ -132,6 +134,7 @@ class MainActivity : Activity() {
         StationDb.load(this)
         lastRun = prefs.getLong("lastRun", 0L)
 
+        captions = Captions(this, prefs) { en, sp -> tr(en, sp) }
         buildUi()
         askPermissions()
         connect()
@@ -141,6 +144,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        captions.onDestroy()
         ui.removeCallbacksAndMessages(null)
         releaseViz()
         controller?.release()
@@ -209,6 +213,18 @@ class MainActivity : Activity() {
         carSong?.text = if (songText.isNotEmpty()) songText else if (station.isNotEmpty()) station else "FGRADIO"
         carStation?.text = if (songText.isNotEmpty()) station else ""
         carPlay?.text = playBtn.text
+        run {
+            val uri = item?.localConfiguration?.uri
+            val local = uri != null && uri.scheme != "http" && uri.scheme != "https"
+            val a = c.mediaMetadata.artist?.toString() ?: ""
+            val artist0 = if (local && a != "MP3" && a != "Stream") a else ""
+            var artist = artist0; var title = songText
+            if (!local && songText.contains(" - ")) { artist = songText.substringBefore(" - ").trim(); title = songText.substringAfter(" - ").trim() }
+            if (local) { title = c.mediaMetadata.title?.toString() ?: station }
+            val id = item?.mediaId ?: ""
+            val st = (radio + favs + urls + StationDb.all().map { it.s }).firstOrNull { it.id == id }
+            captions.onTrack(artist, title, local, st?.cc ?: "", if (local) ({ c.currentPosition }) else null)
+        }
         setStatus(
             when (c.playbackState) {
                 Player.STATE_BUFFERING -> if (c.playWhenReady) tr("LOADING…", "CARGANDO…") else tr("PAUSED", "PAUSA")
@@ -544,7 +560,7 @@ class MainActivity : Activity() {
             setOnClickListener { cycleVis() }
         }
         vizViews.add(viz)
-        lcd.addView(viz, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(96), 0f, 0, 6))
+        lcd.addView(captions.buildOverlay(th, viz, dp(112)), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(112), 0f, 0, 6))
         card.addView(lcd)
 
         seek = SeekBar(this).apply {
@@ -656,7 +672,9 @@ class MainActivity : Activity() {
         val mid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER }
         carSong = tv("", 34f, th.led, true).apply { gravity = Gravity.CENTER; maxLines = 4; ellipsize = TextUtils.TruncateAt.END }
         carStation = tv("", 18f, th.mut).apply { gravity = Gravity.CENTER; setPadding(0, dp(10), 0, 0) }
-        mid.addView(carSong); mid.addView(carStation)
+        carCap = tv("", 22f, Color.WHITE, true).apply { gravity = Gravity.CENTER; maxLines = 3; setPadding(0, dp(14), 0, 0); setShadowLayer(8f, 0f, 0f, Color.BLACK); text = captions.text.text }
+        captions.mirror = { t -> carCap?.text = t }
+        mid.addView(carSong); mid.addView(carStation); mid.addView(carCap)
         box.addView(mid, lp(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         val cv = VisualizerView(this).apply { color = th.led; mode = viz.mode; playing = viz.playing; setOnClickListener { cycleVis() } }
         vizViews.add(cv)
@@ -669,7 +687,7 @@ class MainActivity : Activity() {
         box.addView(row)
         d.setContentView(box)
         d.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        d.setOnDismissListener { vizViews.remove(cv); car = null; carSong = null; carStation = null; carPlay = null; carClock = null }
+        d.setOnDismissListener { vizViews.remove(cv); captions.mirror = null; carCap = null; car = null; carSong = null; carStation = null; carPlay = null; carClock = null }
         d.show(); car = d
         refreshPlayerUi()
     }
