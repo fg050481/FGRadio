@@ -11,16 +11,17 @@ data class Station(
     val bitrate: Int = 0,
     val tags: String = "",
     val local: Boolean = false,
-    val state: String = ""
+    val state: String = "",
+    val pop: Int = 0 // popularity: directory clicks + votes (0 = unknown yet)
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("id", id).put("title", title).put("url", url).put("country", country)
-        .put("cc", cc).put("bitrate", bitrate).put("tags", tags).put("local", local).put("state", state)
+        .put("cc", cc).put("bitrate", bitrate).put("tags", tags).put("local", local).put("state", state).put("pop", pop)
 
     companion object {
         fun from(o: JSONObject) = Station(
             o.optString("id"), o.optString("title"), o.optString("url"), o.optString("country"),
-            o.optString("cc"), o.optInt("bitrate"), o.optString("tags"), o.optBoolean("local"), o.optString("state")
+            o.optString("cc"), o.optInt("bitrate"), o.optString("tags"), o.optBoolean("local"), o.optString("state"), o.optInt("pop")
         )
     }
 }
@@ -106,4 +107,11 @@ fun matchesGenre(s: Station, g: Genre?): Boolean {
     if (g == null) return true
     val hay = (s.tags + "," + s.title).lowercase()
     return g.match.any { hay.contains(it) }
+}
+
+private val SPOKEN = listOf("news", "talk", "noticias", "information", "sport", "deporte", "religion", "christian", "gospel", "catholic", "worship", "kids", "children", "podcast", "weather", "politic", "education")
+/** 0 = music, 1 = news / talk / sports / religious / other spoken. Shown after the music ones, never dropped. */
+fun spokenTier(s: Station): Int {
+    val hay = (s.tags + "," + s.title).lowercase()
+    return if (SPOKEN.any { hay.contains(it) }) 1 else 0
 }

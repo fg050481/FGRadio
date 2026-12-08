@@ -455,7 +455,7 @@ class MainActivity : Activity() {
                     o.optString("stationuuid"), o.optString("name").trim().ifEmpty { tr("Unnamed", "Sin nombre") }, url,
                     o.optString("country"), o.optString("countrycode"), o.optInt("bitrate"),
                     o.optString("tags").split(",").map { it.trim() }.filter { it.isNotEmpty() }.take(8).joinToString(", "),
-                    false, o.optString("state").trim()
+                    false, o.optString("state").trim(), o.optInt("clickcount") + o.optInt("votes")
                 ))
             }
         } catch (e: Exception) { }
@@ -468,7 +468,8 @@ class MainActivity : Activity() {
         val list = StationDb.all().filter { f ->
             matchesRegion(f.s, cc) && matchesGenre(f.s, genre) && (q.isEmpty() || f.s.title.lowercase().contains(q) || f.s.tags.lowercase().contains(q) || f.s.country.lowercase().contains(q))
         }
-        val sorted = list.filter { it.at >= lastRun && lastRun > 0 }.sortedBy { it.at } + list.filter { !(it.at >= lastRun && lastRun > 0) }
+        // Most popular music stations first, then news / talk / sports / religious, each group by popularity. Nothing is left out.
+        val sorted = list.sortedWith(compareBy<StationDb.Found>({ spokenTier(it.s) }, { -it.s.pop }, { it.s.title.lowercase() }))
         radio = sorted.map { it.s }.toMutableList()
         if (!loading) {
             msg.visibility = if (radio.isEmpty() && tab == 0) View.VISIBLE else View.GONE
