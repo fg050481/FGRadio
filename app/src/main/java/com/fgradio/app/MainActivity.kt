@@ -440,6 +440,7 @@ class MainActivity : Activity() {
     private fun autoFetch() {
         val k = "$cc|${genre?.id}"
         val n = StationDb.countFor(cc, genre)
+        refreshTop()
         if (n < 40 && fetched.add(k) || n == 0) loadStations()
     }
 
@@ -455,7 +456,7 @@ class MainActivity : Activity() {
                     o.optString("stationuuid"), o.optString("name").trim().ifEmpty { tr("Unnamed", "Sin nombre") }, url,
                     o.optString("country"), o.optString("countrycode"), o.optInt("bitrate"),
                     o.optString("tags").split(",").map { it.trim() }.filter { it.isNotEmpty() }.take(8).joinToString(", "),
-                    false, o.optString("state").trim(), o.optInt("clickcount") + o.optInt("votes")
+                    false, o.optString("state").trim(), popularity(o)
                 ))
             }
         } catch (e: Exception) { }
@@ -476,6 +477,28 @@ class MainActivity : Activity() {
             if (radio.isEmpty()) msg.text = tr("Nothing saved yet for this selection — tap ↻ to discover stations.", "Aún no hay nada guardado aquí — toca ↻ para descubrir estaciones.")
         }
         adapter.notifyDataSetChanged(); treeAdapter.rebuild()
+    }
+
+    /** "Well known right now": clicks in the last 24 h (+ a bonus for a rising trend), all-time votes only break ties. */
+    private fun popularity(o: JSONObject): Int {
+        val now = o.optInt("clickcount") + 2 * o.optInt("clicktrend").coerceAtLeast(0)
+        return now * 1000 + o.optInt("votes").coerceIn(0, 999)
+    }
+
+    private val topRefreshed = HashSet<String>()
+    /** Once per run for the chosen region/genre: re-read today's top stations so the ordering reflects what people listen to now. */
+    private fun refreshTop() {
+        val k = "$cc|${genre?.id}"
+        if (!topRefreshed.add(k)) return
+        val code = cc; val g = genre
+        Thread {
+            val b = httpGet(Discovery.topPath(code, g)) ?: return@Thread
+            val l = parseStations(b)
+            if (l.isEmpty()) return@Thread
+            StationDb.add(l, System.currentTimeMillis()); StationDb.save(this)
+            AppLog.i("discover", "top refreshed region='$code' genre=${g?.id} n=${l.size}")
+            runOnUiThread { if (!isDestroyed && code == cc && g?.id == genre?.id) showFromDb() }
+        }.start()
     }
 
     private fun isNewStation(id: String): Boolean = lastRun > 0 && StationDb.all().any { it.s.id == id && it.at >= lastRun }

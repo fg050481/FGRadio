@@ -48,8 +48,8 @@ object StationDb {
             if (s.id.isEmpty()) continue
             val old = map[s.id]
             if (old != null) { // already known: only learn its province/state if it was missing
-                if ((old.s.state.isEmpty() && s.state.isNotEmpty()) || s.tags.length > old.s.tags.length || (s.pop > 0 && s.pop != old.s.pop))
-                    map[s.id] = Found(old.s.copy(state = if (old.s.state.isEmpty()) s.state else old.s.state, tags = if (s.tags.length > old.s.tags.length) s.tags else old.s.tags, pop = if (s.pop > 0) s.pop else old.s.pop), old.at)
+                if ((old.s.state.isEmpty() && s.state.isNotEmpty()) || s.tags.length > old.s.tags.length || s.pop != old.s.pop)
+                    map[s.id] = Found(old.s.copy(state = if (old.s.state.isEmpty()) s.state else old.s.state, tags = if (s.tags.length > old.s.tags.length) s.tags else old.s.tags, pop = s.pop), old.at)
                 continue
             }
             val nu = normUrl(s.url)
@@ -92,6 +92,15 @@ object Discovery {
         }
         reqs.add(Req(StringBuilder(base).append("&limit=100&tag=").append(java.net.URLEncoder.encode(g.api[0], "UTF-8")).append("&order=random").toString()) { })
         return reqs
+    }
+
+    /** Today's most listened stations for a region / genre (the directory's clickcount = clicks in the last 24 h). */
+    fun topPath(cc: String, g: Genre?): String {
+        val sb = StringBuilder("/json/stations/search?hidebroken=true&limit=100&order=clickcount&reverse=true")
+        if (cc.isNotEmpty()) sb.append("&countrycode=").append(ccOf(cc))
+        if (stateOf(cc).isNotEmpty()) sb.append("&state=").append(java.net.URLEncoder.encode(stateOf(cc), "UTF-8"))
+        if (g != null) sb.append("&tag=").append(java.net.URLEncoder.encode(g.api[0], "UTF-8"))
+        return sb.toString()
     }
 
     fun plan(p: SharedPreferences, cc: String, q: String, g: Genre? = null): List<Req> {
