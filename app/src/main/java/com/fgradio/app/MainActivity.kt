@@ -66,6 +66,7 @@ class MainActivity : Activity() {
     private var files = mutableListOf<Station>()
     private var urls = mutableListOf<Station>()
     private var cc = "US"
+    private var genre: Genre? = null
     private var es = false // UI language: English by default, Spanish optional
     private var loading = false
     private var skin = 0 // id of the active Skin (see Skins.kt)
@@ -100,6 +101,8 @@ class MainActivity : Activity() {
     private lateinit var searchRow: LinearLayout
     private lateinit var chipsScroll: HorizontalScrollView
     private lateinit var chipsRow: LinearLayout
+    private lateinit var genreScroll: HorizontalScrollView
+    private lateinit var genreRow: LinearLayout
     private lateinit var urlForm: LinearLayout
     private lateinit var addRow: LinearLayout
     private lateinit var msg: TextView
@@ -141,6 +144,7 @@ class MainActivity : Activity() {
         }
         th = Skins.byId(skin).theme ?: THEMES[prefs.getInt("theme", 0).coerceIn(0, THEMES.size - 1)]
         cc = prefs.getString("cc", "US") ?: "US"
+        genre = genreById(prefs.getString("genre", "") ?: "")
         es = prefs.getString("lang", "en") == "es"
         favs = load("favs"); files = load("files"); urls = load("urls")
         StationDb.load(this)
@@ -150,7 +154,7 @@ class MainActivity : Activity() {
         askPermissions()
         connect()
         showFromDb()
-        if (StationDb.countFor(cc) < 20) loadStations()
+        autoFetch()
         ui.post(ticker)
         crashNote?.let { n -> ui.postDelayed({ showCrashNote(n) }, 400) }
     }
@@ -362,10 +366,28 @@ class MainActivity : Activity() {
     private fun playList(list: List<Station>, index: Int) {
         AppLog.i("player", "play ${list.getOrNull(index)?.title} (${list.getOrNull(index)?.url}) idx=$index/${list.size}")
         val c = controller ?: run { Toast.makeText(this, tr("Connecting to the player…", "Conectando con el reproductor…"), Toast.LENGTH_SHORT).show(); return }
+        val s0 = list.getOrNull(index)
+        // Some directory URLs carry a short-lived token (e.g. SBS in Korea: ...m3u8?token=...). Ask the directory for a fresh one before playing.
+        if (s0 != null && !s0.local && s0.id.isNotEmpty() && s0.url.contains("token=", true)) {
+            Thread {
+                val fresh = freshUrl(s0)
+                runOnUiThread { if (!isDestroyed) startItems(c, list, index, if (fresh != null) mapOf(s0.id to fresh) else emptyMap()) }
+            }.start()
+            return
+        }
+        startItems(c, list, index, emptyMap())
+    }
+
+    private fun freshUrl(s: Station): String? {
+        val b = httpGet("/json/url/" + s.id) ?: return null
+        return try { JSONObject(b).optString("url").takeIf { it.startsWith("http") }.also { AppLog.i("player", "fresh url for ${s.title}: ${it?.take(60)}") } } catch (e: Exception) { AppLog.w("player", "fresh url failed: $e"); null }
+    }
+
+    private fun startItems(c: MediaController, list: List<Station>, index: Int, override: Map<String, String>) {
         val items = list.map { s ->
             MediaItem.Builder()
                 .setMediaId(s.id)
-                .setUri(s.url)
+                .setUri(override[s.id] ?: s.url)
                 .setMediaMetadata(
                     MediaMetadata.Builder()
                         .setTitle(s.title)
@@ -413,6 +435,13 @@ class MainActivity : Activity() {
     }
 
     private var reqId = 0
+    private val fetched = HashSet<String>()
+    /** Fetches the first stations of the chosen region/genre once per run of the app when few are saved (small regions, like Mendoza with 14, are no longer re-queried on every skin switch). */
+    private fun autoFetch() {
+        val k = "$cc|${genre?.id}"
+        val n = StationDb.countFor(cc, genre)
+        if (n < 40 && fetched.add(k) || n == 0) loadStations()
+    }
 
     private fun parseStations(body: String): List<Station> {
         val out = ArrayList<Station>()
@@ -425,7 +454,7 @@ class MainActivity : Activity() {
                 out.add(Station(
                     o.optString("stationuuid"), o.optString("name").trim().ifEmpty { tr("Unnamed", "Sin nombre") }, url,
                     o.optString("country"), o.optString("countrycode"), o.optInt("bitrate"),
-                    o.optString("tags").split(",").map { it.trim() }.filter { it.isNotEmpty() }.take(3).joinToString(", "),
+                    o.optString("tags").split(",").map { it.trim() }.filter { it.isNotEmpty() }.take(8).joinToString(", "),
                     false, o.optString("state").trim()
                 ))
             }
@@ -437,13 +466,13 @@ class MainActivity : Activity() {
     private fun showFromDb() {
         val q = search.text.toString().trim().lowercase()
         val list = StationDb.all().filter { f ->
-            matchesRegion(f.s, cc) && (q.isEmpty() || f.s.title.lowercase().contains(q) || f.s.tags.lowercase().contains(q) || f.s.country.lowercase().contains(q))
+            matchesRegion(f.s, cc) && matchesGenre(f.s, genre) && (q.isEmpty() || f.s.title.lowercase().contains(q) || f.s.tags.lowercase().contains(q) || f.s.country.lowercase().contains(q))
         }
         val sorted = list.filter { it.at >= lastRun && lastRun > 0 }.sortedBy { it.at } + list.filter { !(it.at >= lastRun && lastRun > 0) }
         radio = sorted.map { it.s }.toMutableList()
         if (!loading) {
             msg.visibility = if (radio.isEmpty() && tab == 0) View.VISIBLE else View.GONE
-            if (radio.isEmpty()) msg.text = tr("Nothing saved yet here — tap ↻ to discover stations.", "Aún no hay nada guardado aquí — toca ↻ para descubrir estaciones.")
+            if (radio.isEmpty()) msg.text = tr("Nothing saved yet for this selection — tap ↻ to discover stations.", "Aún no hay nada guardado aquí — toca ↻ para descubrir estaciones.")
         }
         adapter.notifyDataSetChanged(); treeAdapter.rebuild()
     }
@@ -457,9 +486,10 @@ class MainActivity : Activity() {
         msg.visibility = View.VISIBLE; msg.text = tr("Discovering new stations…", "Descubriendo estaciones nuevas…")
         val q = search.text.toString().trim()
         val code = cc
+        val gSel = genre
         Thread {
             val startAt = System.currentTimeMillis()
-            val reqs = Discovery.plan(prefs, code, q)
+            val reqs = Discovery.plan(prefs, code, q, gSel)
             val results = arrayOfNulls<List<Station>>(reqs.size)
             val ths = reqs.mapIndexed { i, r -> Thread { val b = httpGet(r.path); if (b != null) results[i] = parseStations(b) }.also { it.start() } }
             ths.forEach { try { it.join(30000) } catch (e: Exception) { } }
@@ -472,8 +502,8 @@ class MainActivity : Activity() {
                 loading = false
                 if (reached) lastRun = startAt
                 showFromDb()
-                val inCountry = if (code.isEmpty()) StationDb.size() else StationDb.countFor(code)
-                AppLog.i("discover", "region='$code' q='$q' reached=$reached added=$added here=$inCountry total=${StationDb.size()}")
+                val inCountry = StationDb.countFor(code, gSel)
+                AppLog.i("discover", "region='$code' genre=${gSel?.id} q='$q' reached=$reached added=$added here=$inCountry total=${StationDb.size()}")
                 if (!reached) {
                     if (radio.isEmpty()) { radio = BACKUP.toMutableList(); adapter.notifyDataSetChanged() }
                     msg.visibility = View.VISIBLE
@@ -665,7 +695,11 @@ class MainActivity : Activity() {
         chipsRow = LinearLayout(this)
         chipsScroll.addView(chipsRow)
         pane.addView(chipsScroll, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 6, 0, 4))
-        buildChips()
+        genreScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        genreRow = LinearLayout(this)
+        genreScroll.addView(genreRow)
+        pane.addView(genreScroll, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 0, 0, 4))
+        buildChips(); buildGenres()
 
         urlForm = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         uname = edit(tr("Station name (optional)", "Nombre de la estación (opcional)"))
@@ -785,6 +819,26 @@ class MainActivity : Activity() {
         "AU" to "🇦🇺 Australia", "AR:Mendoza" to "🍇 Mendoza (AR)", "KR" to tr("🇰🇷 South Korea", "🇰🇷 Corea del Sur"), "" to tr("🌍 All", "🌍 Todo")
     )
 
+    /** Second row of chips: pick a genre to list every station of it (worldwide, or inside the chosen country / region). */
+    private fun buildGenres() {
+        genreRow.removeAllViews()
+        val all = listOf<Genre?>(null) + GENRES
+        for (g in all) {
+            val on = g?.id == genre?.id
+            val label = if (g == null) tr("🎵 All genres", "🎵 Todos los géneros") else (if (es) g.es else g.en)
+            genreRow.addView(tv(label, 12f, if (on) Color.WHITE else th.txt).apply {
+                background = bg(if (on) th.led2 else th.lcd, 16, if (on) th.led else th.edge)
+                setPadding(dp(12), dp(7), dp(12), dp(7))
+                setOnClickListener {
+                    genre = g; prefs.edit().putString("genre", g?.id ?: "").apply(); buildGenres()
+                    showFromDb()
+                    AppLog.i("genre", "selected ${g?.id} region='$cc' known=${StationDb.countFor(cc, g)}")
+                    autoFetch() // fetch that genre right away
+                }
+            }, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 0, 6))
+        }
+    }
+
     private fun buildChips() {
         chipsRow.removeAllViews()
         for ((code, name) in QUICK) {
@@ -795,7 +849,7 @@ class MainActivity : Activity() {
                 setOnClickListener {
                     cc = code; prefs.edit().putString("cc", cc).apply(); buildChips()
                     showFromDb()
-                    if (StationDb.countFor(cc) < 40) loadStations() // new country: fetch its first stations right away
+                    autoFetch() // new region: fetch its first stations right away
                 }
             }, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 0, 6))
         }
@@ -810,6 +864,7 @@ class MainActivity : Activity() {
         }
         searchRow.visibility = if (i == 0) View.VISIBLE else View.GONE
         chipsScroll.visibility = if (i == 0) View.VISIBLE else View.GONE
+        genreScroll.visibility = if (i == 0) View.VISIBLE else View.GONE
         urlForm.visibility = if (i == 3) View.VISIBLE else View.GONE
         addRow.visibility = if (i == 2) View.VISIBLE else View.GONE
         listView.visibility = if (i >= 4) View.GONE else View.VISIBLE

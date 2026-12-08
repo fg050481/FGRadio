@@ -48,7 +48,8 @@ object StationDb {
             if (s.id.isEmpty()) continue
             val old = map[s.id]
             if (old != null) { // already known: only learn its province/state if it was missing
-                if (old.s.state.isEmpty() && s.state.isNotEmpty()) map[s.id] = Found(old.s.copy(state = s.state), old.at)
+                if ((old.s.state.isEmpty() && s.state.isNotEmpty()) || s.tags.length > old.s.tags.length)
+                    map[s.id] = Found(old.s.copy(state = if (old.s.state.isEmpty()) s.state else old.s.state, tags = if (s.tags.length > old.s.tags.length) s.tags else old.s.tags), old.at)
                 continue
             }
             val nu = normUrl(s.url)
@@ -60,7 +61,7 @@ object StationDb {
 
     @Synchronized fun all(): List<Found> = map.values.toList()
     @Synchronized fun size() = map.size
-    @Synchronized fun countFor(key: String) = map.values.count { matchesRegion(it.s, key) }
+    @Synchronized fun countFor(key: String, g: Genre? = null) = map.values.count { matchesRegion(it.s, key) && matchesGenre(it.s, g) }
 
     @Synchronized fun clear(c: Context) { map.clear(); urls.clear(); file(c).delete() }
 
@@ -77,7 +78,24 @@ object Discovery {
 
     class Req(val path: String, val onDone: (Int) -> Unit)
 
-    fun plan(p: SharedPreferences, cc: String, q: String): List<Req> {
+    /** Genre mode ("all the K-pop / rock stations"): bigger pages, only that tag, deeper on every run. */
+    private fun planGenre(p: SharedPreferences, cc: String, q: String, g: Genre): List<Req> {
+        val reqs = ArrayList<Req>()
+        val base = StringBuilder("/json/stations/search?hidebroken=true")
+        if (cc.isNotEmpty()) base.append("&countrycode=").append(ccOf(cc))
+        if (stateOf(cc).isNotEmpty()) base.append("&state=").append(java.net.URLEncoder.encode(stateOf(cc), "UTF-8"))
+        if (q.isNotEmpty()) base.append("&name=").append(java.net.URLEncoder.encode(q, "UTF-8"))
+        for (tag in g.api.take(2)) {
+            val k = "goff_${cc}_${g.id}_$tag"; val off = p.getInt(k, 0); val limit = 150
+            reqs.add(Req(StringBuilder(base).append("&limit=$limit&tag=").append(java.net.URLEncoder.encode(tag, "UTF-8")).append("&order=clickcount&reverse=true&offset=").append(off).toString()) { n ->
+                p.edit().putInt(k, if (n < limit) 0 else off + limit).apply() })
+        }
+        reqs.add(Req(StringBuilder(base).append("&limit=100&tag=").append(java.net.URLEncoder.encode(g.api[0], "UTF-8")).append("&order=random").toString()) { })
+        return reqs
+    }
+
+    fun plan(p: SharedPreferences, cc: String, q: String, g: Genre? = null): List<Req> {
+        if (g != null) return planGenre(p, cc, q, g)
         val limit = 60
         val key = "$cc|${q.lowercase()}"
         val base = StringBuilder("/json/stations/search?limit=$limit&hidebroken=true")

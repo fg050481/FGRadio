@@ -74,3 +74,36 @@ fun matchesRegion(s: Station, key: String): Boolean {
     val st = stateOf(key)
     return st.isEmpty() || s.state.equals(st, ignoreCase = true)
 }
+
+/** A music genre the user can filter by. [match] = words looked for in a station's tags / name, [api] = tags asked to the directory. */
+class Genre(val id: String, val en: String, val es: String, val match: List<String>, val api: List<String>)
+
+val GENRES = listOf(
+    Genre("kpop", "🇰🇷 K-Pop", "🇰🇷 K-Pop", listOf("kpop", "k-pop", "korean pop", "k pop"), listOf("kpop", "k-pop")),
+    Genre("rock", "🎸 Rock", "🎸 Rock", listOf("rock"), listOf("rock", "classic rock")),
+    Genre("pop", "🎤 Pop", "🎤 Pop", listOf("pop"), listOf("pop", "top 40")),
+    Genre("hiphop", "🎧 Hip-hop / Rap", "🎧 Hip-hop / Rap", listOf("hip hop", "hip-hop", "hiphop", "rap"), listOf("hip hop", "rap")),
+    Genre("electronic", "💿 Electronic / Dance", "💿 Electrónica / Dance", listOf("electronic", "electro", "edm", "house", "techno", "trance", "dance"), listOf("electronic", "dance", "house")),
+    Genre("latin", "💃 Latin", "💃 Latina", listOf("latin", "salsa", "cumbia", "reggaeton", "bachata", "tropical", "latina"), listOf("latin", "cumbia", "salsa")),
+    Genre("folk", "🪕 Folk / Folklore", "🪕 Folklore", listOf("folk", "folklore", "folclore", "tango"), listOf("folk", "folklore")),
+    Genre("jazz", "🎷 Jazz", "🎷 Jazz", listOf("jazz"), listOf("jazz", "smooth jazz")),
+    Genre("classical", "🎻 Classical", "🎻 Clásica", listOf("classical", "clasica", "clásica", "opera", "baroque"), listOf("classical", "classic")),
+    Genre("reggae", "🌴 Reggae", "🌴 Reggae", listOf("reggae", "ska", "dub"), listOf("reggae")),
+    Genre("country", "🤠 Country", "🤠 Country", listOf("country"), listOf("country")),
+    Genre("metal", "🤘 Metal", "🤘 Metal", listOf("metal", "hard rock", "punk"), listOf("metal", "punk")),
+    Genre("blues", "🎺 Blues / Soul", "🎺 Blues / Soul", listOf("blues", "soul", "r&b", "rnb", "funk"), listOf("blues", "soul")),
+    Genre("oldies", "📻 Oldies / Retro", "📻 Retro", listOf("oldies", "70s", "80s", "90s", "retro", "classic hits"), listOf("oldies", "80s", "90s")),
+    Genre("chill", "🌙 Chill / Ambient", "🌙 Chill / Ambient", listOf("chill", "ambient", "lounge", "relax", "lofi", "lo-fi"), listOf("chillout", "ambient", "lounge")),
+    Genre("news", "📰 News / Talk", "📰 Noticias / Charla", listOf("news", "talk", "noticias", "information"), listOf("news", "talk")),
+    Genre("sports", "⚽ Sports", "⚽ Deportes", listOf("sport", "deporte", "futbol"), listOf("sports")),
+    Genre("christian", "🙏 Religious", "🙏 Religiosa", listOf("christian", "gospel", "religion", "catholic", "worship"), listOf("christian", "religion")),
+    Genre("indie", "🎹 Indie / Alternative", "🎹 Indie / Alternativa", listOf("indie", "alternative", "alternativ"), listOf("indie", "alternative")),
+    Genre("kids", "🧸 Kids", "🧸 Infantil", listOf("kids", "children", "infantil"), listOf("kids"))
+)
+
+fun genreById(id: String): Genre? = GENRES.firstOrNull { it.id == id }
+fun matchesGenre(s: Station, g: Genre?): Boolean {
+    if (g == null) return true
+    val hay = (s.tags + "," + s.title).lowercase()
+    return g.match.any { hay.contains(it) }
+}
