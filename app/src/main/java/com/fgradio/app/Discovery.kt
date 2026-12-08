@@ -130,7 +130,9 @@ object Discovery {
         for (f in StationDb.all()) if (matchesRegion(f.s, cc))
             for (t in f.s.tags.split(",")) { val k = t.trim().lowercase(); if (k.length in 2..24) tagsKnown[k] = (tagsKnown[k] ?: 0) + 1 }
         val pool = (tagsKnown.keys + SEEDS).distinct()
-        val ranked = pool.sortedBy { t -> p.getInt("tag_${cc}_$t", 0) * 1000 + (0..999).random() }
+        // the random tie-break must be drawn ONCE per tag: calling random() inside the comparator made TimSort throw "Comparison method violates its general contract"
+        val keyed = pool.associateWith { t -> p.getInt("tag_${cc}_$t", 0) * 1000 + (0..999).random() }
+        val ranked = pool.sortedBy { keyed[it] }
         val tags = if (q.isNotEmpty()) listOf(q.lowercase()) else ranked.take(2)
         for (t in tags) {
             val k = "tag_${cc}_$t"; val o = p.getInt(k, 0)
