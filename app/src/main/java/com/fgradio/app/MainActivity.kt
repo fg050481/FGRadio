@@ -364,6 +364,10 @@ class MainActivity : Activity() {
 
     // ------------------------------------------------------------------ playback actions
     private fun playList(list: List<Station>, index: Int) {
+        try { playListInner(list, index) } catch (t: Throwable) { AppLog.e("player", "playList failed", t); Toast.makeText(this, tr("Could not start that station (see log)", "No pude iniciar esa estación (ver log)"), Toast.LENGTH_SHORT).show() }
+    }
+
+    private fun playListInner(list: List<Station>, index: Int) {
         AppLog.i("player", "play ${list.getOrNull(index)?.title} (${list.getOrNull(index)?.url}) idx=$index/${list.size}")
         val c = controller ?: run { Toast.makeText(this, tr("Connecting to the player…", "Conectando con el reproductor…"), Toast.LENGTH_SHORT).show(); return }
         val s0 = list.getOrNull(index)
@@ -465,6 +469,10 @@ class MainActivity : Activity() {
 
     /** Shows what is already known (saved) for the chosen country / search text: newest finds first. */
     private fun showFromDb() {
+        try { showFromDbInner() } catch (t: Throwable) { AppLog.e("ui", "showFromDb failed (cc='$cc' genre=${genre?.id} q='${search.text}')", t) }
+    }
+
+    private fun showFromDbInner() {
         val q = search.text.toString().trim().lowercase()
         val list = StationDb.all().filter { f ->
             matchesRegion(f.s, cc) && matchesGenre(f.s, genre) && (q.isEmpty() || f.s.title.lowercase().contains(q) || f.s.tags.lowercase().contains(q) || f.s.country.lowercase().contains(q))
@@ -512,6 +520,7 @@ class MainActivity : Activity() {
         val code = cc
         val gSel = genre
         Thread {
+          try {
             val startAt = System.currentTimeMillis()
             val reqs = Discovery.plan(prefs, code, q, gSel)
             val results = arrayOfNulls<List<Station>>(reqs.size)
@@ -538,6 +547,10 @@ class MainActivity : Activity() {
                         "+$added nuevas · $inCountry guardadas aquí · ${StationDb.size()} en total. Toca ↻ otra vez para más.")
                 }
             }
+          } catch (t: Throwable) {
+            AppLog.e("discover", "loadStations failed (region='$code' genre=${gSel?.id} q='$q')", t)
+            runOnUiThread { if (my == reqId) { loading = false; msg.visibility = View.VISIBLE; msg.text = tr("⚠ Search failed (saved in the log). Tap ↻ to retry.", "⚠ La búsqueda falló (queda en el log). Toca ↻ para reintentar.") } }
+          }
         }.start()
     }
 
