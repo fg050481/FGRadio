@@ -405,6 +405,14 @@ class MainActivity : Activity() {
         c.play()
     }
 
+    /** Next station: wraps around at the end and always leaves the player prepared and playing. */
+    private fun skipNext(c: MediaController) {
+        if (c.mediaItemCount == 0) return
+        if (c.hasNextMediaItem()) c.seekToNextMediaItem() else c.seekToDefaultPosition(0)
+        if (c.playbackState == Player.STATE_IDLE || c.playbackState == Player.STATE_ENDED) c.prepare()
+        c.play()
+    }
+
     private fun togglePlay() {
         val c = controller ?: return
         if (c.mediaItemCount == 0) {
@@ -699,7 +707,7 @@ class MainActivity : Activity() {
         playBtn = cb("▶", 1.5f) { togglePlay() }
         playBtn.setTextColor(th.led)
         cb("⏹", 1f) { controller?.stop() }
-        cb("⏭", 1f) { controller?.let { if (it.mediaItemCount > 0) it.seekToNextMediaItem() } }
+        cb("⏭", 1f) { controller?.let { skipNext(it) } }
         cb("⏏", 1f) { pickFiles() }
         try { Skins.byId(skin).styleControls(this, ctrl, playBtn) } catch (t: Throwable) { AppLog.e("skin", "styleControls failed", t) }
         card.addView(ctrl)
@@ -803,7 +811,7 @@ class MainActivity : Activity() {
         row.addView(button("⏮", 34f) { controller?.let { if (it.mediaItemCount > 0) it.seekToPreviousMediaItem() } }, lp(0, dp(84), 1f, 0, 0, 4))
         carPlay = button(playBtn.text.toString(), 38f) { togglePlay() }.apply { setTextColor(th.led) }
         row.addView(carPlay, lp(0, dp(84), 1.4f, 4, 0, 4))
-        row.addView(button("⏭", 34f) { controller?.let { if (it.mediaItemCount > 0) it.seekToNextMediaItem() } }, lp(0, dp(84), 1f, 4))
+        row.addView(button("⏭", 34f) { controller?.let { skipNext(it) } }, lp(0, dp(84), 1f, 4))
         box.addView(row)
         d.setContentView(box)
         d.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
