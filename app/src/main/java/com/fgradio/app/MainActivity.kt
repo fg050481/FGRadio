@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -499,8 +500,16 @@ class MainActivity : Activity() {
         refreshBtn.setTextColor(if (dirty) Color.BLACK else th.txt)
     }
 
+    // The four blocks of the screen; arranged in one column (portrait) or two halves (landscape).
+    private lateinit var root: LinearLayout
+    private lateinit var headerBar: LinearLayout
+    private lateinit var playerCard: LinearLayout
+    private lateinit var tabsBar: LinearLayout
+    private lateinit var listPane: LinearLayout
+    private var landscape: Boolean? = null
+
     private fun buildUi() {
-        val root = LinearLayout(this).apply {
+        root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setBackgroundColor(th.bg)
             setPadding(dp(8), dp(6), dp(8), dp(6)); fitsSystemWindows = true
         }
@@ -520,7 +529,7 @@ class MainActivity : Activity() {
             val n = (THEMES.indexOf(th) + 1) % THEMES.size
             prefs.edit().putInt("theme", n).apply(); recreate()
         }, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        root.addView(header)
+        headerBar = header
 
         // player card
         val card = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = bg(th.panel, 14, th.edge); setPadding(dp(8), dp(8), dp(8), dp(8)) }
@@ -569,7 +578,7 @@ class MainActivity : Activity() {
         cb("⏭", 1f) { controller?.let { if (it.mediaItemCount > 0) it.seekToNextMediaItem() } }
         cb("⏏", 1f) { pickFiles() }
         card.addView(ctrl)
-        root.addView(card, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 6))
+        playerCard = card
 
         // tabs
         val tabs = LinearLayout(this)
@@ -578,7 +587,7 @@ class MainActivity : Activity() {
             tv(n, 11f, th.mut, true).apply { gravity = Gravity.CENTER; setPadding(0, dp(10), 0, dp(10)); setOnClickListener { selectTab(i) } }
                 .also { tabs.addView(it, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f, 2, 0, 2)) }
         }
-        root.addView(tabs, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 8))
+        tabsBar = tabs
 
         // pane
         val pane = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = bg(th.panel, 12, th.edge); setPadding(dp(6), dp(6), dp(6), dp(6)) }
@@ -637,11 +646,54 @@ class MainActivity : Activity() {
             setOnItemClickListener { _, _, pos, _ -> playList(shown(), pos) }
         }
         pane.addView(listView, lp(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        root.addView(pane, lp(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        listPane = pane
 
+        arrange(resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE)
         setContentView(root)
         selectTab(0)
         styleRefresh()
+    }
+
+    /**
+     * Turning the phone: Android itself turns the screen (following the phone's auto-rotate setting),
+     * and the activity just re-arranges its blocks; nothing here forces an orientation, so the screen
+     * can't keep flipping by itself. Portrait: one column. Landscape: the player on the left half,
+     * the tabs and the station list on the right half.
+     */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        arrange(newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE)
+    }
+
+    private fun arrange(land: Boolean) {
+        if (landscape == land) return
+        landscape = land
+        for (v in listOf(headerBar, playerCard, tabsBar, listPane)) (v.parent as? ViewGroup)?.removeView(v)
+        root.removeAllViews()
+        val match = ViewGroup.LayoutParams.MATCH_PARENT
+        val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
+        // The spectrum is lower in landscape so the whole player fits in the half screen.
+        viz.layoutParams = (viz.layoutParams as LinearLayout.LayoutParams).apply { height = dp(if (land) 64 else 96) }
+        song.maxLines = if (land) 1 else 2
+        if (!land) {
+            root.orientation = LinearLayout.VERTICAL
+            root.addView(headerBar)
+            root.addView(playerCard, lp(match, wrap, 0f, 0, 6))
+            root.addView(tabsBar, lp(match, wrap, 0f, 0, 8))
+            root.addView(listPane, lp(match, 0, 1f))
+        } else {
+            root.orientation = LinearLayout.HORIZONTAL
+            val left = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            left.addView(headerBar)
+            left.addView(playerCard, lp(match, wrap, 0f, 0, 6))
+            // Scrolls only if a very small screen can't fit it all.
+            val leftScroll = android.widget.ScrollView(this).apply { isFillViewport = true; isVerticalScrollBarEnabled = false; addView(left) }
+            root.addView(leftScroll, lp(0, match, 1f, 0, 0, 4))
+            val right = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            right.addView(tabsBar, lp(match, wrap))
+            right.addView(listPane, lp(match, 0, 1f, 0, 4))
+            root.addView(right, lp(0, match, 1f, 4))
+        }
     }
 
     /** Driving mode: full-screen, huge song title, big buttons, screen stays on. */
