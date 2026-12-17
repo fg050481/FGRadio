@@ -673,7 +673,15 @@ class MainActivity : Activity() {
         val match = ViewGroup.LayoutParams.MATCH_PARENT
         val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
         // The spectrum is lower in landscape so the whole player fits in the half screen.
-        viz.layoutParams = (viz.layoutParams as LinearLayout.LayoutParams).apply { height = dp(if (land) 64 else 96) }
+        // Landscape: the player card fills the whole left half, and the spectrum grows to use the extra height.
+        val lcd = viz.parent as LinearLayout
+        viz.layoutParams = (viz.layoutParams as LinearLayout.LayoutParams).apply {
+            height = if (land) 0 else dp(96); weight = if (land) 1f else 0f
+        }
+        viz.minimumHeight = dp(if (land) 56 else 0)
+        lcd.layoutParams = (lcd.layoutParams as LinearLayout.LayoutParams).apply {
+            height = if (land) 0 else ViewGroup.LayoutParams.WRAP_CONTENT; weight = if (land) 1f else 0f
+        }
         song.maxLines = if (land) 1 else 2
         if (!land) {
             root.orientation = LinearLayout.VERTICAL
@@ -685,7 +693,7 @@ class MainActivity : Activity() {
             root.orientation = LinearLayout.HORIZONTAL
             val left = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
             left.addView(headerBar)
-            left.addView(playerCard, lp(match, wrap, 0f, 0, 6))
+            left.addView(playerCard, lp(match, 0, 1f, 0, 6))
             // Scrolls only if a very small screen can't fit it all.
             val leftScroll = android.widget.ScrollView(this).apply { isFillViewport = true; isVerticalScrollBarEnabled = false; addView(left) }
             root.addView(leftScroll, lp(0, match, 1f, 0, 0, 4))
