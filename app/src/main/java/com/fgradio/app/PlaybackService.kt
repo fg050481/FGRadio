@@ -9,6 +9,7 @@ import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -36,6 +37,16 @@ class PlaybackService : MediaSessionService() {
     private val handler = Handler(Looper.getMainLooper())
     private var errorRetries = 0
     private var bufferingSince = 0L
+    /** True while the user wants sound (last explicit play/pause was "play"); survives station changes and errors. */
+    private var wantPlay = false
+    private val retryRun = Runnable {
+        if (wantPlay && player.mediaItemCount > 0) {
+            AppLog.i("service", "retry prepare")
+            player.seekToDefaultPosition()
+            player.prepare()
+            player.playWhenReady = true
+        }
+    }
 
     private val watchdog = object : Runnable {
         override fun run() {
@@ -46,12 +57,23 @@ class PlaybackService : MediaSessionService() {
                 bufferingSince = SystemClock.elapsedRealtime()
                 player.prepare()
             }
+            // Safety net: the user wants playback but the player is parked in IDLE/ENDED with nothing scheduled -> restart it.
+            if (wantPlay && player.mediaItemCount > 0 &&
+                (player.playbackState == Player.STATE_IDLE || player.playbackState == Player.STATE_ENDED) &&
+                !handler.hasCallbacks(retryRun)
+            ) {
+                AppLog.w("service", "watchdog: stopped while play wanted -> restarting")
+                player.seekToDefaultPosition()
+                player.prepare()
+                player.playWhenReady = true
+            }
             handler.postDelayed(this, 5_000)
         }
     }
 
     override fun onCreate() {
         super.onCreate()
+        AppLog.init(this, "PlaybackService")
 
         val http = DefaultHttpDataSource.Factory()
             .setUserAgent("FGRadio/1.0")
@@ -86,7 +108,28 @@ class PlaybackService : MediaSessionService() {
                 setupEq(id)
             }
 
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                // Only a deliberate user action changes the intent; focus loss / noisy etc. do not.
+                if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) wantPlay = playWhenReady
+                else if (playWhenReady) wantPlay = true
+                AppLog.i("service", "playWhenReady=$playWhenReady reason=$reason wantPlay=$wantPlay")
+            }
+
+            override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
+                // Changing station (next/prev/auto): reset retries and make sure the new one actually starts.
+                errorRetries = 0
+                handler.removeCallbacks(retryRun)
+                if (item != null && wantPlay) {
+                    if (!player.playWhenReady) player.playWhenReady = true
+                    if (player.playbackState == Player.STATE_IDLE || player.playbackState == Player.STATE_ENDED) {
+                        AppLog.i("service", "transition reason=$reason while idle -> prepare")
+                        player.prepare()
+                    }
+                }
+            }
+
             override fun onPlaybackStateChanged(state: Int) {
+                AppLog.i("service", "state=$state")
                 bufferingSince = if (state == Player.STATE_BUFFERING) SystemClock.elapsedRealtime() else 0L
                 if (state == Player.STATE_READY) errorRetries = 0
                 // A live stream that "ends" means the server closed it: reconnect.
@@ -97,15 +140,12 @@ class PlaybackService : MediaSessionService() {
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                if (player.playWhenReady && errorRetries < 12) {
+                AppLog.e("service", "player error ${error.errorCodeName} retry=$errorRetries: ${error.message}")
+                if (wantPlay) {
                     errorRetries++
-                    val delay = minOf(2_000L * errorRetries, 10_000L)
-                    handler.postDelayed({
-                        if (player.playWhenReady) {
-                            player.seekToDefaultPosition()
-                            player.prepare()
-                        }
-                    }, delay)
+                    val delay = minOf(2_000L * errorRetries, 10_000L)   // keeps retrying (every 10 s at most) instead of giving up
+                    handler.removeCallbacks(retryRun)
+                    handler.postDelayed(retryRun, delay)
                 }
             }
         })

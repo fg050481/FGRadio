@@ -30,6 +30,7 @@ import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.widget.BaseAdapter
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ListView
@@ -56,7 +57,7 @@ class MainActivity : Activity() {
 
     private val ui = Handler(Looper.getMainLooper())
     private var controller: MediaController? = null
-    private lateinit var th: Theme
+    internal lateinit var th: Theme
     private lateinit var prefs: android.content.SharedPreferences
 
     // data
@@ -66,8 +67,11 @@ class MainActivity : Activity() {
     private var files = mutableListOf<Station>()
     private var urls = mutableListOf<Station>()
     private var cc = "US"
+    private var genre: Genre? = null
     private var es = false // UI language: English by default, Spanish optional
     private var loading = false
+    private var skin = 0 // id of the active Skin (see Skins.kt)
+    private var cassette: Deck? = null
     private var lastRun = 0L
     private lateinit var treeRow: LinearLayout
     private lateinit var treeInfo: TextView
@@ -98,6 +102,8 @@ class MainActivity : Activity() {
     private lateinit var searchRow: LinearLayout
     private lateinit var chipsScroll: HorizontalScrollView
     private lateinit var chipsRow: LinearLayout
+    private lateinit var genreScroll: HorizontalScrollView
+    private lateinit var genreRow: LinearLayout
     private lateinit var urlForm: LinearLayout
     private lateinit var addRow: LinearLayout
     private lateinit var msg: TextView
@@ -113,12 +119,12 @@ class MainActivity : Activity() {
 
     private val REQ_PICK = 4711
 
-    private fun dp(v: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
-    private fun bg(color: Int, radius: Int = 10, stroke: Int = 0, strokeW: Int = 1) = GradientDrawable().apply {
+    internal fun dp(v: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
+    internal fun bg(color: Int, radius: Int = 10, stroke: Int = 0, strokeW: Int = 1) = GradientDrawable().apply {
         setColor(color); cornerRadius = dp(radius).toFloat(); if (stroke != 0) setStroke(dp(strokeW), stroke)
     }
 
-    private fun tr(en: String, sp: String) = if (es) sp else en
+    internal fun tr(en: String, sp: String) = if (es) sp else en
 
     private fun shown(): List<Station> = when (tab) { 0 -> radio; 1 -> favs; 2 -> files; else -> urls }
 
@@ -126,10 +132,20 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = getSharedPreferences("fg", Context.MODE_PRIVATE)
-        // -1 = "Auto: by season" (the skin changes by itself with the time of year)
-        val ti = prefs.getInt("theme", 0)
-        th = THEMES[(if (ti < 0) seasonTheme() else ti).coerceIn(0, THEMES.size - 1)]
+        skin = prefs.getInt("skin", 0)
+        AppLog.init(this, "MainActivity")
+        AppLog.i("ui", "onCreate skin=$skin recreated=${savedInstanceState != null} playing=${PlaybackService.audioSessionId != 0}")
+        // The last run died: go back to the default skin so the app always opens, and tell the user.
+        val crash = prefs.getString("crash", null)
+        if (crash != null) {
+            prefs.edit().remove("crash").apply()
+            AppLog.w("ui", "previous run crashed ($crash) with skin=$skin -> falling back to default")
+            if (skin != 0) { skin = 0; prefs.edit().putInt("skin", 0).apply() }
+            crashNote = crash
+        }
+        th = Skins.byId(skin).theme ?: chosenColors()
         cc = prefs.getString("cc", "US") ?: "US"
+        genre = genreById(prefs.getString("genre", "") ?: "")
         es = prefs.getString("lang", "en") == "es"
         favs = load("favs"); files = load("files"); urls = load("urls")
         StationDb.load(this)
@@ -139,15 +155,42 @@ class MainActivity : Activity() {
         askPermissions()
         connect()
         showFromDb()
-        if (StationDb.countFor(cc) < 20) loadStations()
+        autoFetch()
         ui.post(ticker)
+        crashNote?.let { n -> ui.postDelayed({ showCrashNote(n) }, 400) }
+    }
+
+    private var crashNote: String? = null
+    private fun showCrashNote(n: String) {
+        if (isFinishing || isDestroyed) return
+        android.app.AlertDialog.Builder(this).setTitle(tr("The app closed unexpectedly", "La app se cerró inesperadamente"))
+            .setMessage(tr("I switched back to the default skin. Error: $n\n\nThe full log is saved; open or share it from 🎨 → Logs.",
+                "Volví al skin predeterminado. Error: $n\n\nEl log completo está guardado; ábrelo o compártelo desde 🎨 → Logs."))
+            .setPositiveButton(tr("View log", "Ver log")) { _, _ -> logDialog() }
+            .setNegativeButton(tr("Close", "Cerrar"), null).show()
+    }
+
+    private fun logDialog() {
+        val txt = AppLog.read().ifEmpty { "(empty)" }
+        val tvLog = TextView(this).apply { text = txt; textSize = 10f; typeface = Typeface.MONOSPACE; setPadding(dp(10), dp(8), dp(10), dp(8)); setTextIsSelectable(true) }
+        val sv = android.widget.ScrollView(this).apply { addView(tvLog); post { fullScroll(View.FOCUS_DOWN) } }
+        android.app.AlertDialog.Builder(this).setTitle("FGRadio log").setView(sv)
+            .setPositiveButton(tr("Share", "Compartir")) { _, _ ->
+                try { startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_SUBJECT, "FGRadio log"); putExtra(Intent.EXTRA_TEXT, txt) }, "FGRadio log")) } catch (e: Exception) { }
+            }
+            .setNeutralButton(tr("Clear", "Borrar")) { _, _ -> AppLog.clear(); Toast.makeText(this, tr("Log cleared", "Log borrado"), Toast.LENGTH_SHORT).show() }
+            .setNegativeButton(tr("Close", "Cerrar"), null).show()
     }
 
     override fun onDestroy() {
+        AppLog.i("ui", "onDestroy changingConfig=$isChangingConfigurations finishing=$isFinishing")
         ui.removeCallbacksAndMessages(null)
         releaseViz()
-        controller?.release()
+        try { controller?.removeListener(playerListener) } catch (e: Exception) { AppLog.e("ui", "removeListener", e) }
+        try { controller?.release() } catch (e: Exception) { AppLog.e("ui", "controller.release", e) }
         controller = null
+        connecting?.let { try { MediaController.releaseFuture(it) } catch (e: Exception) { } }
+        connecting = null
         super.onDestroy()
     }
 
@@ -169,17 +212,27 @@ class MainActivity : Activity() {
     }
 
     // ------------------------------------------------------------------ player connection
+    private var connecting: com.google.common.util.concurrent.ListenableFuture<MediaController>? = null
+
     private fun connect() {
+        if (controller != null || connecting != null) return // one controller per activity (it used to leak one per tab change)
         val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
         val f = MediaController.Builder(this, token).buildAsync()
+        connecting = f
+        AppLog.i("player", "connecting controller")
         f.addListener({
             try {
                 val c = f.get()
+                connecting = null
+                if (isDestroyed || isFinishing) { AppLog.w("player", "controller arrived after destroy -> released"); c.release(); return@addListener }
                 controller = c
+                AppLog.i("player", "controller connected playing=${c.isPlaying} items=${c.mediaItemCount}")
                 c.repeatMode = Player.REPEAT_MODE_ALL
                 c.addListener(playerListener)
                 refreshPlayerUi()
             } catch (e: Exception) {
+                connecting = null
+                AppLog.e("player", "connect failed", e)
                 setStatus(tr("ERROR: could not connect to the player", "ERROR: no pude conectar con el reproductor"))
             }
         }, ContextCompat.getMainExecutor(this))
@@ -195,6 +248,7 @@ class MainActivity : Activity() {
         }
         override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) = refreshPlayerUi()
         override fun onPlayerError(error: PlaybackException) {
+            AppLog.e("player", "error ${error.errorCodeName}: ${error.message}", error)
             setStatus(tr("RECONNECTING…", "RECONECTANDO…"))
         }
     }
@@ -202,9 +256,15 @@ class MainActivity : Activity() {
     private fun setStatus(s: String) { stateTv.text = s }
 
     private fun refreshPlayerUi() {
+        if (isDestroyed) return
+        try { refreshPlayerUiInner() } catch (t: Throwable) { AppLog.e("ui", "refreshPlayerUi failed", t) }
+    }
+
+    private fun refreshPlayerUiInner() {
         val c = controller ?: return
         playBtn.text = if (c.playWhenReady && c.playbackState != Player.STATE_IDLE && c.playbackState != Player.STATE_ENDED) "⏸" else "▶"
         for (v in vizViews) v.playing = c.isPlaying
+        cassette?.let { it.playing = c.isPlaying }
         val item = c.currentMediaItem
         val station = item?.mediaMetadata?.title?.toString() ?: ""
         val now = c.mediaMetadata.title?.toString() ?: ""
@@ -233,6 +293,10 @@ class MainActivity : Activity() {
 
     private val ticker = object : Runnable {
         override fun run() {
+            try { tick() } catch (t: Throwable) { AppLog.e("ui", "ticker failed", t) }
+            ui.postDelayed(this, 500)
+        }
+        private fun tick() {
             val c = controller
             if (c != null) {
                 val uri = c.currentMediaItem?.localConfiguration?.uri
@@ -244,12 +308,12 @@ class MainActivity : Activity() {
                 val seekable = !streaming && dur != C.TIME_UNSET && dur > 0
                 seek.visibility = if (seekable) View.VISIBLE else View.GONE
                 if (seekable && !seeking) seek.progress = (c.currentPosition * 1000 / dur).toInt()
+                cassette?.progress = if (seekable) (c.currentPosition.toFloat() / dur).coerceIn(0f, 1f) else 0.5f
             }
             clock.text = clockFmt.format(Date())
             syncVolume()
             carClock?.text = clock.text
             ensureViz()
-            ui.postDelayed(this, 500)
         }
     }
     private var seeking = false
@@ -289,6 +353,7 @@ class MainActivity : Activity() {
             visualizer = v
             vizSession = sid
         } catch (e: Exception) {
+            AppLog.w("viz", "visualizer unavailable: $e")
             visualizer = null // falls back to the simulated animation
         }
     }
@@ -305,11 +370,34 @@ class MainActivity : Activity() {
 
     // ------------------------------------------------------------------ playback actions
     private fun playList(list: List<Station>, index: Int) {
+        try { playListInner(list, index) } catch (t: Throwable) { AppLog.e("player", "playList failed", t); Toast.makeText(this, tr("Could not start that station (see log)", "No pude iniciar esa estación (ver log)"), Toast.LENGTH_SHORT).show() }
+    }
+
+    private fun playListInner(list: List<Station>, index: Int) {
+        AppLog.i("player", "play ${list.getOrNull(index)?.title} (${list.getOrNull(index)?.url}) idx=$index/${list.size}")
         val c = controller ?: run { Toast.makeText(this, tr("Connecting to the player…", "Conectando con el reproductor…"), Toast.LENGTH_SHORT).show(); return }
+        val s0 = list.getOrNull(index)
+        // Some directory URLs carry a short-lived token (e.g. SBS in Korea: ...m3u8?token=...). Ask the directory for a fresh one before playing.
+        if (s0 != null && !s0.local && s0.id.isNotEmpty() && s0.url.contains("token=", true)) {
+            Thread {
+                val fresh = freshUrl(s0)
+                runOnUiThread { if (!isDestroyed) startItems(c, list, index, if (fresh != null) mapOf(s0.id to fresh) else emptyMap()) }
+            }.start()
+            return
+        }
+        startItems(c, list, index, emptyMap())
+    }
+
+    private fun freshUrl(s: Station): String? {
+        val b = httpGet("/json/url/" + s.id) ?: return null
+        return try { JSONObject(b).optString("url").takeIf { it.startsWith("http") }.also { AppLog.i("player", "fresh url for ${s.title}: ${it?.take(60)}") } } catch (e: Exception) { AppLog.w("player", "fresh url failed: $e"); null }
+    }
+
+    private fun startItems(c: MediaController, list: List<Station>, index: Int, override: Map<String, String>) {
         val items = list.map { s ->
             MediaItem.Builder()
                 .setMediaId(s.id)
-                .setUri(s.url)
+                .setUri(override[s.id] ?: s.url)
                 .setMediaMetadata(
                     MediaMetadata.Builder()
                         .setTitle(s.title)
@@ -321,6 +409,14 @@ class MainActivity : Activity() {
         playingTab = tab
         c.setMediaItems(items, index, C.TIME_UNSET)
         c.prepare()
+        c.play()
+    }
+
+    /** Next station: wraps around at the end and always leaves the player prepared and playing. */
+    private fun skipNext(c: MediaController) {
+        if (c.mediaItemCount == 0) return
+        if (c.hasNextMediaItem()) c.seekToNextMediaItem() else c.seekToDefaultPosition(0)
+        if (c.playbackState == Player.STATE_IDLE || c.playbackState == Player.STATE_ENDED) c.prepare()
         c.play()
     }
 
@@ -358,6 +454,14 @@ class MainActivity : Activity() {
     }
 
     private var reqId = 0
+    private val fetched = HashSet<String>()
+    /** Fetches the first stations of the chosen region/genre once per run of the app when few are saved (small regions, like Mendoza with 14, are no longer re-queried on every skin switch). */
+    private fun autoFetch() {
+        val k = "$cc|${genre?.id}"
+        val n = StationDb.countFor(cc, genre)
+        refreshTop()
+        if (n < 40 && fetched.add(k) || n == 0) loadStations()
+    }
 
     private fun parseStations(body: String): List<Station> {
         val out = ArrayList<Station>()
@@ -370,7 +474,8 @@ class MainActivity : Activity() {
                 out.add(Station(
                     o.optString("stationuuid"), o.optString("name").trim().ifEmpty { tr("Unnamed", "Sin nombre") }, url,
                     o.optString("country"), o.optString("countrycode"), o.optInt("bitrate"),
-                    o.optString("tags").split(",").map { it.trim() }.filter { it.isNotEmpty() }.take(3).joinToString(", ")
+                    o.optString("tags").split(",").map { it.trim() }.filter { it.isNotEmpty() }.take(8).joinToString(", "),
+                    false, o.optString("state").trim(), popularity(o)
                 ))
             }
         } catch (e: Exception) { }
@@ -379,17 +484,44 @@ class MainActivity : Activity() {
 
     /** Shows what is already known (saved) for the chosen country / search text: newest finds first. */
     private fun showFromDb() {
+        try { showFromDbInner() } catch (t: Throwable) { AppLog.e("ui", "showFromDb failed (cc='$cc' genre=${genre?.id} q='${search.text}')", t) }
+    }
+
+    private fun showFromDbInner() {
         val q = search.text.toString().trim().lowercase()
         val list = StationDb.all().filter { f ->
-            (cc.isEmpty() || f.s.cc == cc) && (q.isEmpty() || f.s.title.lowercase().contains(q) || f.s.tags.lowercase().contains(q) || f.s.country.lowercase().contains(q))
+            matchesRegion(f.s, cc) && matchesGenre(f.s, genre) && (q.isEmpty() || f.s.title.lowercase().contains(q) || f.s.tags.lowercase().contains(q) || f.s.country.lowercase().contains(q))
         }
-        val sorted = list.filter { it.at >= lastRun && lastRun > 0 }.sortedBy { it.at } + list.filter { !(it.at >= lastRun && lastRun > 0) }
+        // Most popular music stations first, then news / talk / sports / religious, each group by popularity. Nothing is left out.
+        val sorted = list.sortedWith(compareBy<StationDb.Found>({ spokenTier(it.s) }, { -it.s.pop }, { it.s.title.lowercase() }))
         radio = sorted.map { it.s }.toMutableList()
         if (!loading) {
             msg.visibility = if (radio.isEmpty() && tab == 0) View.VISIBLE else View.GONE
-            if (radio.isEmpty()) msg.text = tr("Nothing saved yet here — tap ↻ to discover stations.", "Aún no hay nada guardado aquí — toca ↻ para descubrir estaciones.")
+            if (radio.isEmpty()) msg.text = tr("Nothing saved yet for this selection — tap ↻ to discover stations.", "Aún no hay nada guardado aquí — toca ↻ para descubrir estaciones.")
         }
         adapter.notifyDataSetChanged(); treeAdapter.rebuild()
+    }
+
+    /** "Well known right now": clicks in the last 24 h (+ a bonus for a rising trend), all-time votes only break ties. */
+    private fun popularity(o: JSONObject): Int {
+        val now = o.optInt("clickcount") + 2 * o.optInt("clicktrend").coerceAtLeast(0)
+        return now * 1000 + o.optInt("votes").coerceIn(0, 999)
+    }
+
+    private val topRefreshed = HashSet<String>()
+    /** Once per run for the chosen region/genre: re-read today's top stations so the ordering reflects what people listen to now. */
+    private fun refreshTop() {
+        val k = "$cc|${genre?.id}"
+        if (!topRefreshed.add(k)) return
+        val code = cc; val g = genre
+        Thread {
+            val b = httpGet(Discovery.topPath(code, g)) ?: return@Thread
+            val l = parseStations(b)
+            if (l.isEmpty()) return@Thread
+            StationDb.add(l, System.currentTimeMillis()); StationDb.save(this)
+            AppLog.i("discover", "top refreshed region='$code' genre=${g?.id} n=${l.size}")
+            runOnUiThread { if (!isDestroyed && code == cc && g?.id == genre?.id) showFromDb() }
+        }.start()
     }
 
     private fun isNewStation(id: String): Boolean = lastRun > 0 && StationDb.all().any { it.s.id == id && it.at >= lastRun }
@@ -401,9 +533,11 @@ class MainActivity : Activity() {
         msg.visibility = View.VISIBLE; msg.text = tr("Discovering new stations…", "Descubriendo estaciones nuevas…")
         val q = search.text.toString().trim()
         val code = cc
+        val gSel = genre
         Thread {
+          try {
             val startAt = System.currentTimeMillis()
-            val reqs = Discovery.plan(prefs, code, q)
+            val reqs = Discovery.plan(prefs, code, q, gSel)
             val results = arrayOfNulls<List<Station>>(reqs.size)
             val ths = reqs.mapIndexed { i, r -> Thread { val b = httpGet(r.path); if (b != null) results[i] = parseStations(b) }.also { it.start() } }
             ths.forEach { try { it.join(30000) } catch (e: Exception) { } }
@@ -416,7 +550,8 @@ class MainActivity : Activity() {
                 loading = false
                 if (reached) lastRun = startAt
                 showFromDb()
-                val inCountry = if (code.isEmpty()) StationDb.size() else StationDb.countFor(code)
+                val inCountry = StationDb.countFor(code, gSel)
+                AppLog.i("discover", "region='$code' genre=${gSel?.id} q='$q' reached=$reached added=$added here=$inCountry total=${StationDb.size()}")
                 if (!reached) {
                     if (radio.isEmpty()) { radio = BACKUP.toMutableList(); adapter.notifyDataSetChanged() }
                     msg.visibility = View.VISIBLE
@@ -427,6 +562,10 @@ class MainActivity : Activity() {
                         "+$added nuevas · $inCountry guardadas aquí · ${StationDb.size()} en total. Toca ↻ otra vez para más.")
                 }
             }
+          } catch (t: Throwable) {
+            AppLog.e("discover", "loadStations failed (region='$code' genre=${gSel?.id} q='$q')", t)
+            runOnUiThread { if (my == reqId) { loading = false; msg.visibility = View.VISIBLE; msg.text = tr("⚠ Search failed (saved in the log). Tap ↻ to retry.", "⚠ La búsqueda falló (queda en el log). Toca ↻ para reintentar.") } }
+          }
         }.start()
     }
 
@@ -500,7 +639,7 @@ class MainActivity : Activity() {
         background = bg(th.lcd, 8, th.edge); setPadding(dp(10), dp(8), dp(10), dp(8)); isSingleLine = true
     }
 
-    private fun lp(w: Int, h: Int, weight: Float = 0f, l: Int = 0, t: Int = 0, r: Int = 0, b: Int = 0) =
+    internal fun lp(w: Int, h: Int, weight: Float = 0f, l: Int = 0, t: Int = 0, r: Int = 0, b: Int = 0) =
         LinearLayout.LayoutParams(w, h, weight).apply { setMargins(dp(l), dp(t), dp(r), dp(b)) }
 
     private fun styleRefresh() {
@@ -533,34 +672,37 @@ class MainActivity : Activity() {
             setOnClickListener { prefs.edit().putString("lang", if (es) "en" else "es").apply(); recreate() }
         })
         header.addView(button("🚗 AUTO", 10f) { openCar() }, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 0, 6))
-        header.addView(button("🎨", 12f) { pickTheme() }, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        header.addView(button("🎨", 12f) { skinDialog() }, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         headerBar = header
 
         // player card
         val card = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = bg(th.panel, 14, th.edge); setPadding(dp(8), dp(8), dp(8), dp(8)) }
-        val lcd = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = bg(th.lcd, 8, Color.BLACK, 2); setPadding(dp(8), dp(6), dp(8), dp(6)) }
-        val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         time = tv("00:00", 32f, th.led, true).apply { typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD); minWidth = dp(104); setShadowLayer(14f, 0f, 0f, th.led2) }
-        top.addView(time)
-        val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         marq = tv(tr("FGRADIO — search a station or open your MP3s", "FGRADIO — busca una estación o abre tus MP3"), 13f, th.led, true).apply {
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD); isSingleLine = true
             ellipsize = TextUtils.TruncateAt.MARQUEE; marqueeRepeatLimit = -1; isSelected = true
             setOnClickListener { locate(switchTab = true) } // tap the station name: show it in the list
         }
         stateTv = tv(tr("STOPPED", "DETENIDO"), 11f, th.led2).apply { typeface = Typeface.MONOSPACE }
-        info.addView(marq); info.addView(stateTv)
-        top.addView(info, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        lcd.addView(top)
         song = tv("", 20f, th.txt, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END; visibility = View.GONE; setPadding(0, dp(6), 0, 0) }
-        lcd.addView(song)
         viz = VisualizerView(this).apply {
             color = th.led; mode = prefs.getInt("vis", 0).coerceIn(0, VisualizerView.NAMES.size - 1)
             setOnClickListener { cycleVis() }
         }
         vizViews.add(viz)
-        lcd.addView(viz, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(96), 0f, 0, 6))
-        card.addView(lcd)
+        val pv = PlayerViews(time, marq, stateTv, song, viz)
+        val chosen = Skins.byId(skin)
+        cassette = try {
+            chosen.build(this, pv, card)
+        } catch (t: Throwable) {
+            // A skin must never take the app down: log it, reset to the default skin and build that instead.
+            AppLog.e("skin", "building skin '${chosen.title(false)}' failed -> default", t)
+            card.removeAllViews(); pv.detach()
+            prefs.edit().putInt("skin", 0).apply(); skin = 0
+            th = chosenColors()
+            Toast.makeText(this, tr("Skin failed, using default (see log)", "El skin falló, uso el predeterminado (ver log)"), Toast.LENGTH_LONG).show()
+            DefaultSkin.build(this, pv, card)
+        }
 
         seek = SeekBar(this).apply {
             max = 1000; visibility = View.GONE
@@ -581,8 +723,9 @@ class MainActivity : Activity() {
         playBtn = cb("▶", 1.5f) { togglePlay() }
         playBtn.setTextColor(th.led)
         cb("⏹", 1f) { controller?.stop() }
-        cb("⏭", 1f) { controller?.let { if (it.mediaItemCount > 0) it.seekToNextMediaItem() } }
+        cb("⏭", 1f) { controller?.let { skipNext(it) } }
         cb("⏏", 1f) { pickFiles() }
+        try { Skins.byId(skin).styleControls(this, ctrl, playBtn) } catch (t: Throwable) { AppLog.e("skin", "styleControls failed", t) }
         card.addView(ctrl)
 
         // Volume (the phone's media volume) + "where is the station that's playing?"
@@ -638,7 +781,11 @@ class MainActivity : Activity() {
         chipsRow = LinearLayout(this)
         chipsScroll.addView(chipsRow)
         pane.addView(chipsScroll, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 6, 0, 4))
-        buildChips()
+        genreScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        genreRow = LinearLayout(this)
+        genreScroll.addView(genreRow)
+        pane.addView(genreScroll, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 0, 0, 4))
+        buildChips(); buildGenres()
 
         urlForm = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         uname = edit(tr("Station name (optional)", "Nombre de la estación (opcional)"))
@@ -683,7 +830,9 @@ class MainActivity : Activity() {
         // Seasonal skins: snow, leaves, petals… drifting over the whole screen (both orientations).
         val frame = android.widget.FrameLayout(this)
         frame.addView(root)
-        if (th.deco.isNotEmpty() && prefs.getBoolean("deco", true)) frame.addView(DecoView(this, th.deco))
+        // The special skins (cassette, reel, robot…) get the decorations of the current season.
+        val deco = th.deco.ifEmpty { if (skin != 0) THEMES[seasonTheme()].deco else "" }
+        if (deco.isNotEmpty() && prefs.getBoolean("deco", true)) frame.addView(DecoView(this, deco))
         setContentView(frame)
         selectTab(0)
         styleRefresh()
@@ -709,15 +858,20 @@ class MainActivity : Activity() {
         val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
         // The spectrum is lower in landscape so the whole player fits in the half screen.
         // Landscape: the player card fills the whole left half, and the spectrum grows to use the extra height.
-        val lcd = viz.parent as LinearLayout
-        viz.layoutParams = (viz.layoutParams as LinearLayout.LayoutParams).apply {
-            height = if (land) 0 else dp(96); weight = if (land) 1f else 0f
+        // (Only the default skin's display stretches; the other skins keep their own drawn shape.)
+        val lcd = viz.parent as? LinearLayout
+        val stretch = skin == 0 && lcd != null && lcd.parent === playerCard &&
+            viz.layoutParams is LinearLayout.LayoutParams && lcd.layoutParams is LinearLayout.LayoutParams
+        if (stretch) {
+            viz.layoutParams = (viz.layoutParams as LinearLayout.LayoutParams).apply {
+                height = if (land) 0 else dp(96); weight = if (land) 1f else 0f
+            }
+            viz.minimumHeight = dp(if (land) 56 else 0)
+            lcd!!.layoutParams = (lcd.layoutParams as LinearLayout.LayoutParams).apply {
+                height = if (land) 0 else ViewGroup.LayoutParams.WRAP_CONTENT; weight = if (land) 1f else 0f
+            }
+            song.maxLines = if (land) 1 else 2
         }
-        viz.minimumHeight = dp(if (land) 56 else 0)
-        lcd.layoutParams = (lcd.layoutParams as LinearLayout.LayoutParams).apply {
-            height = if (land) 0 else ViewGroup.LayoutParams.WRAP_CONTENT; weight = if (land) 1f else 0f
-        }
-        song.maxLines = if (land) 1 else 2
         if (!land) {
             root.orientation = LinearLayout.VERTICAL
             root.addView(headerBar)
@@ -728,7 +882,7 @@ class MainActivity : Activity() {
             root.orientation = LinearLayout.HORIZONTAL
             val left = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
             left.addView(headerBar)
-            left.addView(playerCard, lp(match, 0, 1f, 0, 6))
+            left.addView(playerCard, if (stretch) lp(match, 0, 1f, 0, 6) else lp(match, wrap, 0f, 0, 6))
             // Scrolls only if a very small screen can't fit it all.
             val leftScroll = android.widget.ScrollView(this).apply { isFillViewport = true; isVerticalScrollBarEnabled = false; addView(left) }
             root.addView(leftScroll, lp(0, match, 1f, 0, 0, 4))
@@ -781,6 +935,12 @@ class MainActivity : Activity() {
     }
 
     // ------------------------------------------------------------------ skins & themes
+    /** The color theme picked in "Colors & seasonal themes" (-1 = by season). */
+    private fun chosenColors(): Theme {
+        val ti = prefs.getInt("theme", 0)
+        return THEMES[(if (ti < 0) seasonTheme() else ti).coerceIn(0, THEMES.size - 1)]
+    }
+
     private fun pickTheme() {
         val current = prefs.getInt("theme", 0)
         val season = THEMES[seasonTheme()]
@@ -800,7 +960,8 @@ class MainActivity : Activity() {
                     w <= THEMES.size -> prefs.edit().putInt("theme", w - 1).apply()
                     else -> prefs.edit().putBoolean("deco", !decoOn).apply()
                 }
-                recreate()
+                AppLog.i("skin", "colors -> ${prefs.getInt("theme", 0)} deco=${prefs.getBoolean("deco", true)}")
+                switchSkin(0) // colors and seasonal themes go with the default skin
             }.show()
     }
 
@@ -825,13 +986,44 @@ class MainActivity : Activity() {
         row.addView(button("⏮", 34f) { controller?.let { if (it.mediaItemCount > 0) it.seekToPreviousMediaItem() } }, lp(0, dp(84), 1f, 0, 0, 4))
         carPlay = button(playBtn.text.toString(), 38f) { togglePlay() }.apply { setTextColor(th.led) }
         row.addView(carPlay, lp(0, dp(84), 1.4f, 4, 0, 4))
-        row.addView(button("⏭", 34f) { controller?.let { if (it.mediaItemCount > 0) it.seekToNextMediaItem() } }, lp(0, dp(84), 1f, 4))
+        row.addView(button("⏭", 34f) { controller?.let { skipNext(it) } }, lp(0, dp(84), 1f, 4))
         box.addView(row)
         d.setContentView(box)
         d.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         d.setOnDismissListener { vizViews.remove(cv); car = null; carSong = null; carStation = null; carPlay = null; carClock = null }
         d.show(); car = d
         refreshPlayerUi()
+    }
+
+    private fun skinDialog() {
+        val items = ArrayList<String>()
+        for (s in Skins.all) items.add((if (skin == s.id) "● " else "○ ") + s.title(es))
+        val colorsIdx = items.size
+        items.add("🎨 " + tr("Colors & seasonal themes…", "Colores y temas de temporada…"))
+        val logIdx = items.size
+        items.add("🪵 " + tr("Logs", "Logs"))
+        android.app.AlertDialog.Builder(this).setTitle(tr("Skins", "Temas"))
+            .setItems(items.toTypedArray()) { _, w ->
+                when {
+                    w < Skins.all.size -> {
+                        val s = Skins.all[w]
+                        if (s.id != skin) {
+                            AppLog.i("skin", "switch ${Skins.byId(skin).title(false)} -> ${s.title(false)} (playing=${controller?.isPlaying})")
+                            switchSkin(s.id)
+                        }
+                    }
+                    w == colorsIdx -> pickTheme()
+                    w == logIdx -> logDialog()
+                }
+            }.setNegativeButton(tr("Close", "Cerrar"), null).show()
+    }
+
+    /** Saves the skin and rebuilds the screen. The recreate is posted after the visualizer is released so the old and new activity never fight over the audio session. */
+    private fun switchSkin(id: Int) {
+        prefs.edit().putInt("skin", id).commit()
+        releaseViz()
+        ui.removeCallbacks(ticker)
+        ui.post { if (!isFinishing && !isDestroyed) recreate() }
     }
 
     private fun cycleVis() {
@@ -844,8 +1036,28 @@ class MainActivity : Activity() {
     private val QUICK get() = listOf(
         "US" to tr("🇺🇸 USA", "🇺🇸 EE.UU."), "AR" to "🇦🇷 Argentina", "UA" to tr("🇺🇦 Ukraine", "🇺🇦 Ucrania"),
         "MX" to tr("🇲🇽 Mexico", "🇲🇽 México"), "ES" to tr("🇪🇸 Spain", "🇪🇸 España"), "CA" to tr("🇨🇦 Canada", "🇨🇦 Canadá"),
-        "AU" to "🇦🇺 Australia", "" to tr("🌍 All", "🌍 Todo")
+        "AU" to "🇦🇺 Australia", "AR:Mendoza" to "🍇 Mendoza (AR)", "KR" to tr("🇰🇷 South Korea", "🇰🇷 Corea del Sur"), "" to tr("🌍 All", "🌍 Todo")
     )
+
+    /** Second row of chips: pick a genre to list every station of it (worldwide, or inside the chosen country / region). */
+    private fun buildGenres() {
+        genreRow.removeAllViews()
+        val all = listOf<Genre?>(null) + GENRES
+        for (g in all) {
+            val on = g?.id == genre?.id
+            val label = if (g == null) tr("🎵 All genres", "🎵 Todos los géneros") else (if (es) g.es else g.en)
+            genreRow.addView(tv(label, 12f, if (on) Color.WHITE else th.txt).apply {
+                background = bg(if (on) th.led2 else th.lcd, 16, if (on) th.led else th.edge)
+                setPadding(dp(12), dp(7), dp(12), dp(7))
+                setOnClickListener {
+                    genre = g; prefs.edit().putString("genre", g?.id ?: "").apply(); buildGenres()
+                    showFromDb()
+                    AppLog.i("genre", "selected ${g?.id} region='$cc' known=${StationDb.countFor(cc, g)}")
+                    autoFetch() // fetch that genre right away
+                }
+            }, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 0, 6))
+        }
+    }
 
     private fun buildChips() {
         chipsRow.removeAllViews()
@@ -857,7 +1069,7 @@ class MainActivity : Activity() {
                 setOnClickListener {
                     cc = code; prefs.edit().putString("cc", cc).apply(); buildChips()
                     showFromDb()
-                    if (StationDb.countFor(cc) < 40) loadStations() // new country: fetch its first stations right away
+                    autoFetch() // new region: fetch its first stations right away
                 }
             }, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 0, 6))
         }
@@ -872,6 +1084,7 @@ class MainActivity : Activity() {
         }
         searchRow.visibility = if (i == 0) View.VISIBLE else View.GONE
         chipsScroll.visibility = if (i == 0) View.VISIBLE else View.GONE
+        genreScroll.visibility = if (i == 0) View.VISIBLE else View.GONE
         urlForm.visibility = if (i == 3) View.VISIBLE else View.GONE
         addRow.visibility = if (i == 2) View.VISIBLE else View.GONE
         listView.visibility = if (i >= 4) View.GONE else View.VISIBLE
