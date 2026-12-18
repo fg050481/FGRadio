@@ -126,7 +126,9 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = getSharedPreferences("fg", Context.MODE_PRIVATE)
-        th = THEMES[prefs.getInt("theme", 0).coerceIn(0, THEMES.size - 1)]
+        // -1 = "Auto: by season" (the skin changes by itself with the time of year)
+        val ti = prefs.getInt("theme", 0)
+        th = THEMES[(if (ti < 0) seasonTheme() else ti).coerceIn(0, THEMES.size - 1)]
         cc = prefs.getString("cc", "US") ?: "US"
         es = prefs.getString("lang", "en") == "es"
         favs = load("favs"); files = load("files"); urls = load("urls")
@@ -186,7 +188,11 @@ class MainActivity : Activity() {
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) = refreshPlayerUi()
         override fun onPlaybackStateChanged(playbackState: Int) = refreshPlayerUi()
-        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = refreshPlayerUi()
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            refreshPlayerUi()
+            // ⏮ / ⏭ (or the next track): bring the list to the station that's playing now.
+            ui.postDelayed({ locate(switchTab = false) }, 150)
+        }
         override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) = refreshPlayerUi()
         override fun onPlayerError(error: PlaybackException) {
             setStatus(tr("RECONNECTING…", "RECONECTANDO…"))
@@ -215,7 +221,7 @@ class MainActivity : Activity() {
                 Player.STATE_BUFFERING -> if (c.playWhenReady) tr("LOADING…", "CARGANDO…") else tr("PAUSED", "PAUSA")
                 Player.STATE_READY -> if (c.playWhenReady) tr("● PLAYING", "● REPRODUCIENDO") else tr("PAUSED", "PAUSA")
                 else -> if (item == null) tr("STOPPED", "DETENIDO") else if (c.playWhenReady) tr("RECONNECTING…", "RECONECTANDO…") else tr("STOPPED", "DETENIDO")
-            }
+            } + (if (item != null && c.mediaItemCount > 1) "  ·  ${c.currentMediaItemIndex + 1}/${c.mediaItemCount}" else "")
         )
         adapter.notifyDataSetChanged()
     }
@@ -240,6 +246,7 @@ class MainActivity : Activity() {
                 if (seekable && !seeking) seek.progress = (c.currentPosition * 1000 / dur).toInt()
             }
             clock.text = clockFmt.format(Date())
+            syncVolume()
             carClock?.text = clock.text
             ensureViz()
             ui.postDelayed(this, 500)
@@ -311,6 +318,7 @@ class MainActivity : Activity() {
                 )
                 .build()
         }
+        playingTab = tab
         c.setMediaItems(items, index, C.TIME_UNSET)
         c.prepare()
         c.play()
@@ -525,10 +533,7 @@ class MainActivity : Activity() {
             setOnClickListener { prefs.edit().putString("lang", if (es) "en" else "es").apply(); recreate() }
         })
         header.addView(button("🚗 AUTO", 10f) { openCar() }, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 0, 6))
-        header.addView(button("🎨", 12f) {
-            val n = (THEMES.indexOf(th) + 1) % THEMES.size
-            prefs.edit().putInt("theme", n).apply(); recreate()
-        }, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        header.addView(button("🎨", 12f) { pickTheme() }, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         headerBar = header
 
         // player card
@@ -541,6 +546,7 @@ class MainActivity : Activity() {
         marq = tv(tr("FGRADIO — search a station or open your MP3s", "FGRADIO — busca una estación o abre tus MP3"), 13f, th.led, true).apply {
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD); isSingleLine = true
             ellipsize = TextUtils.TruncateAt.MARQUEE; marqueeRepeatLimit = -1; isSelected = true
+            setOnClickListener { locate(switchTab = true) } // tap the station name: show it in the list
         }
         stateTv = tv(tr("STOPPED", "DETENIDO"), 11f, th.led2).apply { typeface = Typeface.MONOSPACE }
         info.addView(marq); info.addView(stateTv)
@@ -578,6 +584,31 @@ class MainActivity : Activity() {
         cb("⏭", 1f) { controller?.let { if (it.mediaItemCount > 0) it.seekToNextMediaItem() } }
         cb("⏏", 1f) { pickFiles() }
         card.addView(ctrl)
+
+        // Volume (the phone's media volume) + "where is the station that's playing?"
+        val vol = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        vol.addView(button("🔉", 15f) { stepVolume(-1) }, lp(dp(44), dp(38), 0f, 3, 6))
+        volSeek = SeekBar(this).apply {
+            max = audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)
+            progress = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+            progressTintList = ColorStateList.valueOf(th.led); thumbTintList = ColorStateList.valueOf(th.led)
+            progressBackgroundTintList = ColorStateList.valueOf(th.mut)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    if (fromUser) audio.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, p, 0)
+                    volLabel.text = "${p * 100 / max.coerceAtLeast(1)}%"
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) { volDragging = true }
+                override fun onStopTrackingTouch(sb: SeekBar?) { volDragging = false }
+            })
+        }
+        vol.addView(volSeek, lp(0, dp(38), 1f, 2, 6, 2))
+        volLabel = tv("", 11f, th.mut, true).apply { typeface = Typeface.MONOSPACE; gravity = Gravity.CENTER; minWidth = dp(38) }
+        vol.addView(volLabel, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 6))
+        vol.addView(button("🔊", 15f) { stepVolume(+1) }, lp(dp(44), dp(38), 0f, 3, 6))
+        vol.addView(button("📍", 15f) { locate(switchTab = true) }, lp(dp(44), dp(38), 0f, 6, 6, 3))
+        card.addView(vol)
+        syncVolume()
         playerCard = card
 
         // tabs
@@ -649,7 +680,11 @@ class MainActivity : Activity() {
         listPane = pane
 
         arrange(resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE)
-        setContentView(root)
+        // Seasonal skins: snow, leaves, petals… drifting over the whole screen (both orientations).
+        val frame = android.widget.FrameLayout(this)
+        frame.addView(root)
+        if (th.deco.isNotEmpty() && prefs.getBoolean("deco", true)) frame.addView(DecoView(this, th.deco))
+        setContentView(frame)
         selectTab(0)
         styleRefresh()
     }
@@ -702,6 +737,71 @@ class MainActivity : Activity() {
             right.addView(listPane, lp(match, 0, 1f, 0, 4))
             root.addView(right, lp(0, match, 1f, 4))
         }
+    }
+
+    // ------------------------------------------------------------------ volume
+    private val audio by lazy { getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager }
+    private lateinit var volSeek: SeekBar
+    private lateinit var volLabel: TextView
+    private var volDragging = false
+
+    private fun stepVolume(dir: Int) {
+        audio.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC,
+            if (dir > 0) android.media.AudioManager.ADJUST_RAISE else android.media.AudioManager.ADJUST_LOWER, 0)
+        syncVolume()
+    }
+
+    /** Keeps the bar in step with the phone's volume buttons too. */
+    private fun syncVolume() {
+        if (!::volSeek.isInitialized || volDragging) return
+        val v = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+        if (volSeek.progress != v) volSeek.progress = v
+        volLabel.text = "${v * 100 / volSeek.max.coerceAtLeast(1)}%"
+    }
+
+    // ------------------------------------------------------------------ "where is what's playing?"
+    private var playingTab = 0
+
+    /** Scrolls the list to the station that's playing (and, with switchTab, opens the tab it was started from). */
+    private fun locate(switchTab: Boolean) {
+        val id = controller?.currentMediaItem?.mediaId ?: run {
+            if (switchTab) Toast.makeText(this, tr("Nothing is playing", "No se está reproduciendo nada"), Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (switchTab && tab != playingTab && (tab >= 4 || shown().none { it.id == id })) selectTab(playingTab)
+        if (tab == 5) {
+            val i = treeAdapter.reveal(id)
+            if (i >= 0) treeList.smoothScrollToPositionFromTop(i, dp(40), 250)
+            return
+        }
+        if (tab >= 4) return
+        val i = shown().indexOfFirst { it.id == id }
+        if (i >= 0) listView.smoothScrollToPositionFromTop(i, dp(40), 250)
+        else if (switchTab) Toast.makeText(this, tr("This station isn't in this list", "Esta estación no está en esta lista"), Toast.LENGTH_SHORT).show()
+    }
+
+    // ------------------------------------------------------------------ skins & themes
+    private fun pickTheme() {
+        val current = prefs.getInt("theme", 0)
+        val season = THEMES[seasonTheme()]
+        val decoOn = prefs.getBoolean("deco", true)
+        val labels = ArrayList<String>()
+        labels.add((if (current < 0) "✓ " else "") + tr("🗓 Auto: by season (now ${season.en})", "🗓 Auto: según la temporada (ahora ${season.name})"))
+        THEMES.forEachIndexed { i, t ->
+            val nm = if (es) t.name else t.en
+            labels.add((if (current == i) "✓ " else "") + (if (t.deco.isNotEmpty()) "${t.deco.take(2)} " else "🎨 ") + nm)
+        }
+        labels.add(if (decoOn) tr("Turn off falling decorations", "Quitar las decoraciones que caen") else tr("Turn on falling decorations", "Poner las decoraciones que caen"))
+        android.app.AlertDialog.Builder(this)
+            .setTitle(tr("Skins & seasonal themes", "Skins y temas de temporada"))
+            .setItems(labels.toTypedArray()) { _, w ->
+                when {
+                    w == 0 -> prefs.edit().putInt("theme", -1).apply()
+                    w <= THEMES.size -> prefs.edit().putInt("theme", w - 1).apply()
+                    else -> prefs.edit().putBoolean("deco", !decoOn).apply()
+                }
+                recreate()
+            }.show()
     }
 
     /** Driving mode: full-screen, huge song title, big buttons, screen stays on. */
@@ -892,6 +992,15 @@ class MainActivity : Activity() {
     inner class TreeAdapter : BaseAdapter() {
         inner class Row(val type: Int, val key: String, val label: String, val count: Int, val fresh: Int, val s: Station? = null, val list: List<Station> = emptyList(), val idx: Int = 0)
         private var rows = listOf<Row>()
+
+        /** Opens the country and genre of a station in the tree; returns its row (or -1). */
+        fun reveal(id: String): Int {
+            val f = StationDb.all().firstOrNull { it.s.id == id } ?: return -1
+            val ck = "c:" + (if (f.s.country.isNotEmpty()) f.s.country else "?")
+            expanded.add(ck); expanded.add("$ck/g:${StationDb.genre(f.s)}")
+            rebuild()
+            return rows.indexOfFirst { it.key == "s:$id" }
+        }
 
         fun rebuild() {
             val all = StationDb.all()
