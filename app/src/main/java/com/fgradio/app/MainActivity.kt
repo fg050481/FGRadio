@@ -512,7 +512,7 @@ class MainActivity : Activity() {
     private fun showFromDbInner() {
         val q = search.text.toString().trim().lowercase()
         val list = StationDb.all().filter { f ->
-            matchesRegion(f.s, cc) && matchesGenre(f.s, genre) && (q.isEmpty() || f.s.title.lowercase().contains(q) || f.s.tags.lowercase().contains(q) || f.s.country.lowercase().contains(q))
+            Sources.visible(prefs, f.s) && matchesRegion(f.s, cc) && matchesGenre(f.s, genre) && (q.isEmpty() || f.s.title.lowercase().contains(q) || f.s.tags.lowercase().contains(q) || f.s.country.lowercase().contains(q))
         }
         // Most popular music stations first, then news / talk / sports / religious, each group by popularity. Nothing is left out.
         val sorted = list.sortedWith(compareBy<StationDb.Found>({ spokenTier(it.s) }, { -it.s.pop }, { it.s.title.lowercase() }))
@@ -581,17 +581,17 @@ class MainActivity : Activity() {
             var reached = false; var added = 0
             val merged = ArrayList<Station>()
             for ((i, r) in reqs.withIndex()) { val l = results[i]; if (l != null) { reached = true; r.onDone(l.size); merged.addAll(l) } }
-            // second source (IPRD): the country's list, at most once a day; added after radio-browser so its duplicates are skipped
+            // extra sources (switchable): the country's list from each, at most once a day, added after radio-browser so its duplicates are skipped
             val country = ccOf(code)
-            if (country.length == 2 && q.isEmpty() && System.currentTimeMillis() - prefs.getLong("iprd_$country", 0) > Iprd.DAY_MS) {
-                val r = Iprd.fetch(country)
-                if (r != null) {
-                    val before = StationDb.size()
-                    if (reached) { added += StationDb.add(merged, startAt); merged.clear() }
-                    val n = StationDb.add(r.stations, startAt); added += n; reached = true
-                    prefs.edit().putLong("iprd_$country", System.currentTimeMillis()).apply()
-                    AppLog.i("iprd", "cc=$country got=${r.stations.size} new=$n (db $before -> ${StationDb.size()}) ${r.bytes / 1024} KB in ${r.ms} ms from ${r.host}")
-                } else AppLog.w("iprd", "cc=$country unreachable")
+            if (country.length == 2 && q.isEmpty()) for (src in Sources.all) {
+                if (!Sources.enabled(prefs, src) || System.currentTimeMillis() - prefs.getLong("${src.id}_$country", 0) < Sources.DAY_MS) continue
+                val r = Sources.fetch(src, country)
+                if (r == null) { AppLog.w("source", "${src.id} cc=$country unreachable"); continue }
+                val before = StationDb.size()
+                if (reached) { added += StationDb.add(merged, startAt); merged.clear() }
+                val n = StationDb.add(r.stations, startAt); added += n; reached = true
+                prefs.edit().putLong("${src.id}_$country", System.currentTimeMillis()).apply()
+                AppLog.i("source", "${src.id} cc=$country got=${r.stations.size} new=$n (db $before -> ${StationDb.size()}) ${r.bytes / 1024} KB in ${r.ms} ms from ${r.host}")
             }
             if (reached) { added += StationDb.add(merged, startAt); StationDb.save(this); prefs.edit().putLong("lastRun", startAt).apply() }
             runOnUiThread {
@@ -1082,12 +1082,29 @@ class MainActivity : Activity() {
                     w == logIdx -> logDialog()
                     w == logosIdx -> logoModeDialog()
                     w == statsIdx -> logoStatsDialog()
-                    w == srcIdx -> android.app.AlertDialog.Builder(this).setTitle(tr("Station sources", "Fuentes de estaciones"))
-                        .setMessage("• Radio Browser — radio-browser.info\n• IPRD, International Public Radio Directory — github.com/iprd-org/iprd (MIT License, © IPRD Contributors)\n\n" +
-                            tr("Saved: ${StationDb.size()} stations, ${StationDb.all().count { it.s.id.startsWith("iprd-") }} from IPRD.", "Guardadas: ${StationDb.size()} estaciones, ${StationDb.all().count { it.s.id.startsWith("iprd-") }} de IPRD."))
-                        .setNegativeButton(tr("Close", "Cerrar"), null).show()
+                    w == srcIdx -> sourcesDialog()
                 }
             }.setNegativeButton(tr("Close", "Cerrar"), null).show()
+    }
+
+    /** Main source (always on) + one switch per extra directory, with credits and how many saved stations each brought. */
+    private fun sourcesDialog() {
+        val all = StationDb.all()
+        val names = arrayOf("🔒 Radio Browser — radio-browser.info\n" + tr("Main source, always on", "Fuente principal, siempre activa") + " · " +
+            all.count { f -> Sources.all.none { it.owns(f.s) } } + tr(" saved", " guardadas")) +
+            Sources.all.map { s -> s.title + "\n" + s.credit + " · " + all.count { s.owns(it.s) } + tr(" saved", " guardadas") }
+        val checked = BooleanArray(names.size) { i -> i == 0 || Sources.enabled(prefs, Sources.all[i - 1]) }
+        val dlg = android.app.AlertDialog.Builder(this).setTitle(tr("Station sources", "Fuentes de estaciones"))
+            .setMultiChoiceItems(names, checked) { d, i, on ->
+                if (i == 0) { (d as android.app.AlertDialog).listView.setItemChecked(0, true); return@setMultiChoiceItems } // main source can't be turned off
+                val src = Sources.all[i - 1]
+                prefs.edit().putBoolean("src_${src.id}", on).apply()
+                if (on) prefs.edit().remove("${src.id}_${ccOf(cc)}").apply() // fetch it again on the next ↻
+                AppLog.i("source", "${src.id} -> ${if (on) "on" else "off"}")
+                showFromDb()
+            }
+            .setNegativeButton(tr("Close", "Cerrar"), null).create()
+        dlg.show()
     }
 
     private fun logoModeDialog() {
