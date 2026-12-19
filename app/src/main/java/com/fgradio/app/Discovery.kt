@@ -14,7 +14,12 @@ object StationDb {
     private val urls = HashSet<String>()
     private var loaded = false
 
+    /** Found but not added yet: each ↻ adds at most [PER_RUN]; the rest waits here for the next ↻ (saved too). */
+    private val pending = LinkedHashMap<String, Station>()
+    const val PER_RUN = 50
+
     private fun file(c: Context) = File(c.filesDir, "found_stations.json")
+    private fun pendingFile(c: Context) = File(c.filesDir, "pending_stations.json")
     private fun normUrl(u: String) = u.lowercase().removePrefix("https://").removePrefix("http://").trimEnd('/')
 
     @Synchronized fun load(c: Context) {
@@ -30,11 +35,20 @@ object StationDb {
                 map[s.id] = Found(s, o.optLong("at")); urls.add(normUrl(s.url))
             }
         } catch (e: Exception) { }
+        try {
+            val f = pendingFile(c)
+            if (f.exists()) { val arr = JSONArray(f.readText()); for (i in 0 until arr.length()) Station.from(arr.getJSONObject(i)).let { if (it.id.isNotEmpty()) pending[it.id] = it } }
+        } catch (e: Exception) { }
     }
 
     /** Copies the list under the lock, then writes it without holding the lock (the screen reads the list meanwhile). */
     fun save(c: Context) {
         val snapshot = synchronized(this) { map.values.toList() }
+        val waiting = synchronized(this) { pending.values.toList() }
+        try {
+            val pa = JSONArray(); for (st in waiting) pa.put(st.toJson())
+            File(c.filesDir, "pending_stations.tmp").apply { writeText(pa.toString()); renameTo(pendingFile(c)) }
+        } catch (e: Exception) { }
         try {
             val arr = JSONArray()
             for (f in snapshot) arr.put(f.s.toJson().put("at", f.at))
@@ -62,11 +76,39 @@ object StationDb {
         return n
     }
 
+    /** Known stations are updated right away (province, tags, logo…); new ones go to the waiting list. Returns how many were queued. */
+    @Synchronized fun offer(list: List<Station>): Int {
+        var n = 0
+        val known = ArrayList<Station>()
+        for (s in list) {
+            if (s.id.isEmpty()) continue
+            if (map.containsKey(s.id)) { known.add(s); continue }
+            if (normUrl(s.url) in urls || pending.containsKey(s.id)) continue
+            pending[s.id] = s; n++
+        }
+        if (known.isNotEmpty()) add(known, 0)
+        return n
+    }
+
+    /** Moves up to [max] waiting stations that pass [want] into the saved list: radio-browser first, then the extra
+     *  sources in their order, each by popularity. Returns how many were added. */
+    @Synchronized fun takePending(max: Int, now: Long, rank: (Station) -> Int, want: (Station) -> Boolean): Int {
+        var n = 0
+        for (st in pending.values.filter(want).sortedWith(compareBy<Station>({ rank(it) }, { -it.pop }))) {
+            if (n >= max) break
+            pending.remove(st.id)
+            n += add(listOf(st), now) // 0 when its stream link is already saved (a duplicate from another source): take the next one
+        }
+        return n
+    }
+
+    @Synchronized fun pendingCount(want: (Station) -> Boolean) = pending.values.count(want)
+
     @Synchronized fun all(): List<Found> = map.values.toList()
     @Synchronized fun size() = map.size
     @Synchronized fun countFor(key: String, g: Genre? = null) = map.values.count { matchesRegion(it.s, key) && matchesGenre(it.s, g) }
 
-    @Synchronized fun clear(c: Context) { map.clear(); urls.clear(); file(c).delete() }
+    @Synchronized fun clear(c: Context) { map.clear(); urls.clear(); pending.clear(); file(c).delete(); pendingFile(c).delete() }
 
     fun genre(s: Station): String {
         val t = s.tags.split(",").map { it.trim().lowercase() }.firstOrNull { it.length >= 2 } ?: return "other"

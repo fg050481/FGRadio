@@ -563,7 +563,7 @@ class MainActivity : Activity() {
             val b = httpGet(Discovery.topPath(code, g)) ?: return@Thread
             val l = parseStations(b)
             if (l.isEmpty()) return@Thread
-            StationDb.add(l, System.currentTimeMillis()); StationDb.save(this)
+            StationDb.offer(l); StationDb.save(this) // known ones get today's popularity; new ones wait for ↻ (50 at a time)
             AppLog.i("discover", "top refreshed region='$code' genre=${g?.id} n=${l.size}")
             runOnUiThread { if (!isDestroyed && code == cc && g?.id == genre?.id) showFromDb() }
         }.start()
@@ -596,20 +596,30 @@ class MainActivity : Activity() {
             val extraThs = extras.mapIndexed { i, src -> Thread { extraRes[i] = Sources.fetch(src, country) }.also { it.start() } }
             val deadline = System.currentTimeMillis() + 12_000
             (ths + extraThs).forEach { try { it.join((deadline - System.currentTimeMillis()).coerceAtLeast(1)) } catch (e: Exception) { } }
-            var reached = false; var added = 0
+            var reached = false; var added = 0; var waiting = 0
             val merged = ArrayList<Station>()
             var late = 0
             for ((i, r) in reqs.withIndex()) { val l = results[i]; if (l != null) { reached = true; r.onDone(l.size); merged.addAll(l) } else if (ths[i].isAlive) late++ }
-            if (merged.isNotEmpty()) added += StationDb.add(merged, startAt) // radio-browser first, so its version of a station wins
+            var queued = 0
+            if (merged.isNotEmpty()) queued += StationDb.offer(merged) // radio-browser first, so its version of a station wins
             for ((i, src) in extras.withIndex()) {
                 val r = extraRes[i]
                 if (r == null) { AppLog.w("source", "${src.id} cc=$country ${if (extraThs[i].isAlive) "too slow (next ↻ tries again)" else "unreachable"}"); continue }
-                val before = StationDb.size()
-                val n = StationDb.add(r.stations, startAt); added += n; reached = true
+                val n = StationDb.offer(r.stations); queued += n; reached = true
                 prefs.edit().putLong("${src.id}_$country", System.currentTimeMillis()).apply()
-                AppLog.i("source", "${src.id} cc=$country got=${r.stations.size} new=$n (db $before -> ${StationDb.size()}) ${r.bytes / 1024} KB in ${r.ms} ms from ${r.host}")
+                AppLog.i("source", "${src.id} cc=$country got=${r.stations.size} new=$n (waiting to be added) ${r.bytes / 1024} KB in ${r.ms} ms from ${r.host}")
             }
             merged.clear()
+            // add at most 50 per ↻, for the region / genre / search on screen; the rest waits for the next ↻
+            val ql = q.lowercase()
+            val want = { st: Station -> Sources.visible(prefs, st) && matchesRegion(st, code) && matchesGenre(st, gSel) &&
+                (ql.isEmpty() || st.title.lowercase().contains(ql) || st.tags.lowercase().contains(ql)) }
+            val srcOrder = Sources.all.sortedBy { if (it === VerifiedSource) 0 else 1 } // verified streams before IPRD
+            val rank2 = { st: Station -> srcOrder.indexOfFirst { it.owns(st) }.let { if (it < 0) 0 else it + 1 } }
+            added += StationDb.takePending(StationDb.PER_RUN, startAt, rank2, want)
+            if (added > 0) reached = true
+            waiting = StationDb.pendingCount(want)
+            AppLog.i("discover", "queued=$queued added=$added waiting=$waiting")
             AppLog.i("discover", "run took ${System.currentTimeMillis() - startAt} ms (${reqs.size} directory requests, $late too slow, ${extras.size} extra sources)")
             if (reached) { added += StationDb.add(merged, startAt); StationDb.save(this); prefs.edit().putLong("lastRun", startAt).apply() }
             runOnUiThread {
@@ -625,8 +635,9 @@ class MainActivity : Activity() {
                     msg.text = tr("⚠ Could not reach the radio directory. Check your internet and tap ↻. Showing what is saved.", "⚠ No pude conectar con el directorio de radios. Revisa tu internet y toca ↻. Mostrando lo guardado.")
                 } else {
                     msg.visibility = View.VISIBLE
-                    msg.text = tr("+$added new · $inCountry saved here · ${StationDb.size()} in total. Tap ↻ again for more.",
-                        "+$added nuevas · $inCountry guardadas aquí · ${StationDb.size()} en total. Toca ↻ otra vez para más.")
+                    msg.text = tr("+$added new · $inCountry saved here · ${StationDb.size()} in total.", "+$added nuevas · $inCountry guardadas aquí · ${StationDb.size()} en total.") +
+                        if (waiting > 0) tr(" $waiting more waiting — tap ↻ to add the next ${minOf(waiting, StationDb.PER_RUN)}.", " $waiting más en espera — toca ↻ para agregar ${minOf(waiting, StationDb.PER_RUN)} más.")
+                        else tr(" Tap ↻ again for more.", " Toca ↻ otra vez para más.")
                 }
             }
           } catch (t: Throwable) {
