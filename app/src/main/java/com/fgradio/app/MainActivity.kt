@@ -136,6 +136,7 @@ class MainActivity : Activity() {
     private var vizSession = 0
 
     private val REQ_PICK = 4711
+    private val REQ_PHOTO = 4712
 
     internal fun dp(v: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
     internal fun bg(color: Int, radius: Int = 10, stroke: Int = 0, strokeW: Int = 1) = GradientDrawable().apply {
@@ -758,6 +759,7 @@ class MainActivity : Activity() {
     @Suppress("OVERRIDE_DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_PHOTO && resultCode == RESULT_OK) { data?.data?.let { setSkinPhoto(it) }; return }
         if (requestCode != REQ_PICK || resultCode != RESULT_OK || data == null) return
         val uris = ArrayList<Uri>()
         val clip = data.clipData
@@ -1191,6 +1193,8 @@ class MainActivity : Activity() {
         items.add("📊 " + tr("Logo stats", "Estadísticas de logos"))
         val srcIdx = items.size
         items.add("ℹ️ " + tr("Station sources", "Fuentes de estaciones"))
+        val photoIdx = items.size
+        items.add("🖼 " + tr("Background photo for Silver / Storm / Neon skins…", "Foto de fondo para Plateado / Tormenta / Neón…"))
         android.app.AlertDialog.Builder(this).setTitle(tr("Skins", "Temas"))
             .setItems(items.toTypedArray()) { _, w ->
                 when {
@@ -1206,6 +1210,7 @@ class MainActivity : Activity() {
                     w == logosIdx -> logoModeDialog()
                     w == statsIdx -> logoStatsDialog()
                     w == srcIdx -> sourcesDialog()
+                    w == photoIdx -> photoDialog()
                 }
             }.setNegativeButton(tr("Close", "Cerrar"), null).show()
     }
@@ -1251,6 +1256,30 @@ class MainActivity : Activity() {
     }
 
     /** Saves the skin and rebuilds the screen. The recreate is posted after the visualizer is released so the old and new activity never fight over the audio session. */
+    /** Your own picture behind the retro skins, tinted in the skin's colour (green for Neon grid). */
+    private fun photoDialog() {
+        val has = SkinPhoto.file(this).exists()
+        val opts = if (has) arrayOf(tr("Choose another photo", "Elegir otra foto"), tr("Remove photo", "Quitar foto")) else arrayOf(tr("Choose a photo", "Elegir una foto"))
+        android.app.AlertDialog.Builder(this).setTitle(tr("Skin background photo", "Foto de fondo del tema"))
+            .setItems(opts) { _, w ->
+                if (w == 0) {
+                    val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "image/*" }
+                    try { startActivityForResult(i, REQ_PHOTO) } catch (e: Exception) { Toast.makeText(this, tr("No file picker available", "No hay selector de archivos"), Toast.LENGTH_SHORT).show() }
+                } else { SkinPhoto.clear(this); AppLog.i("skin", "background photo removed"); switchSkin(skin) }
+            }.setNegativeButton(tr("Close", "Cerrar"), null).show()
+    }
+
+    private fun setSkinPhoto(u: Uri) {
+        Thread {
+            val ok = SkinPhoto.save(this, u)
+            AppLog.i("skin", "background photo saved=$ok")
+            ui.post {
+                if (!ok) { Toast.makeText(this, tr("Could not read that picture", "No pude leer esa imagen"), Toast.LENGTH_SHORT).show(); return@post }
+                if (skin !in 4..6) switchSkin(6) else switchSkin(skin) // show it right away (Neon grid if another skin was on)
+            }
+        }.start()
+    }
+
     private fun switchSkin(id: Int) {
         prefs.edit().putInt("skin", id).commit()
         releaseViz()

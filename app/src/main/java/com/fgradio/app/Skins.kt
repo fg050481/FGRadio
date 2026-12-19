@@ -193,9 +193,51 @@ object RobotSkin : Skin {
 
 // ---------------------------------------------------------------- retro desktop-player skins
 /** Faceplate backgrounds drawn in code: brushed metal, a stormy night with lightning, a neon grid. */
-private class FaceplateDrawable(private val kind: Int, private val density: Float) : Drawable() {
+/** The user's own background picture for the retro skins: copied once, scaled down, kept in the app's files. */
+object SkinPhoto {
+    private var cached: android.graphics.Bitmap? = null
+    fun file(c: android.content.Context) = java.io.File(c.filesDir, "skin_photo.jpg")
+    fun get(c: android.content.Context): android.graphics.Bitmap? {
+        cached?.let { return it }
+        val f = file(c); if (!f.exists()) return null
+        return try { android.graphics.BitmapFactory.decodeFile(f.path).also { cached = it } } catch (e: Throwable) { null }
+    }
+    fun save(c: android.content.Context, u: android.net.Uri): Boolean = try {
+        val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        c.contentResolver.openInputStream(u)?.use { android.graphics.BitmapFactory.decodeStream(it, null, o) }
+        var sample = 1
+        while (o.outWidth / (sample * 2) >= 900 || o.outHeight / (sample * 2) >= 900) sample *= 2
+        val b = c.contentResolver.openInputStream(u)?.use { android.graphics.BitmapFactory.decodeStream(it, null, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }) }
+        if (b == null) false else {
+            file(c).outputStream().use { b.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, it) }
+            cached = b; true
+        }
+    } catch (e: Throwable) { false }
+    fun clear(c: android.content.Context) { file(c).delete(); cached = null }
+}
+
+private class FaceplateDrawable(private val kind: Int, private val density: Float, private val photo: android.graphics.Bitmap? = null) : Drawable() {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val path = Path()
+    private val photoPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+        // black & white, then coloured like the skin's display: green (neon), blue (storm), steel (silver)
+        val (r, g, b) = when (kind) { 2 -> Triple(0.35f, 1.25f, 0.5f); 1 -> Triple(0.55f, 0.75f, 1.3f); else -> Triple(0.9f, 0.95f, 1.05f) }
+        colorFilter = android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix(floatArrayOf(
+            0.299f * r, 0.587f * r, 0.114f * r, 0f, 0f,
+            0.299f * g, 0.587f * g, 0.114f * g, 0f, 0f,
+            0.299f * b, 0.587f * b, 0.114f * b, 0f, 0f,
+            0f, 0f, 0f, 1f, 0f)))
+        alpha = when (kind) { 2 -> 210; 1 -> 150; else -> 110 }
+    }
+    /** Draws the photo filling the panel (centre-cropped). */
+    private fun drawPhoto(c: Canvas, w: Float, h: Float) {
+        val ph = photo ?: return
+        val sw = ph.width.toFloat(); val sh = ph.height.toFloat()
+        val k = maxOf(w / sw, h / sh)
+        val cw = w / k; val ch = h / k
+        val src = android.graphics.Rect(((sw - cw) / 2).toInt(), ((sh - ch) / 3).toInt(), ((sw + cw) / 2).toInt(), ((sh - ch) / 3 + ch).toInt())
+        c.drawBitmap(ph, src, android.graphics.RectF(0f, 0f, w, h), photoPaint)
+    }
     override fun draw(c: Canvas) {
         val b = bounds; val w = b.width().toFloat(); val h = b.height().toFloat(); val r = 12 * density
         c.save(); c.translate(b.left.toFloat(), b.top.toFloat())
@@ -205,6 +247,7 @@ private class FaceplateDrawable(private val kind: Int, private val density: Floa
             0 -> { // brushed silver
                 p.shader = LinearGradient(0f, 0f, 0f, h, intArrayOf(Color.parseColor("#F1F3F5"), Color.parseColor("#BFC4CA"), Color.parseColor("#DADEE2"), Color.parseColor("#A9AFB6")), floatArrayOf(0f, 0.45f, 0.55f, 1f), Shader.TileMode.CLAMP)
                 c.drawRect(0f, 0f, w, h, p); p.shader = null
+                drawPhoto(c, w, h)
                 val rnd = java.util.Random(7)
                 var y = 0f
                 while (y < h) { p.color = Color.argb(18 + rnd.nextInt(22), if (rnd.nextBoolean()) 255 else 0, if (rnd.nextBoolean()) 255 else 0, 255); p.strokeWidth = density * 0.6f; c.drawLine(0f, y, w, y, p); y += density * (1f + rnd.nextFloat() * 1.6f) }
@@ -214,6 +257,7 @@ private class FaceplateDrawable(private val kind: Int, private val density: Floa
             1 -> { // storm: night sky, clouds and lightning
                 p.shader = LinearGradient(0f, 0f, w, h, intArrayOf(Color.parseColor("#0B1030"), Color.parseColor("#22356E"), Color.parseColor("#0A0F26")), null, Shader.TileMode.CLAMP)
                 c.drawRect(0f, 0f, w, h, p); p.shader = null
+                drawPhoto(c, w, h)
                 val rnd = java.util.Random(42)
                 for (i in 0 until 14) { p.color = Color.argb(28, 150, 170, 230); c.drawCircle(rnd.nextFloat() * w, rnd.nextFloat() * h, (30 + rnd.nextFloat() * 60) * density, p) }
                 p.style = Paint.Style.STROKE; p.strokeCap = Paint.Cap.ROUND; p.strokeJoin = Paint.Join.ROUND
@@ -228,6 +272,7 @@ private class FaceplateDrawable(private val kind: Int, private val density: Floa
             }
             else -> { // neon grid
                 c.drawColor(Color.parseColor("#020C05"))
+                drawPhoto(c, w, h)
                 p.color = Color.argb(40, 57, 255, 106); p.strokeWidth = density * 0.8f
                 val step = 14 * density
                 var x = 0f; while (x < w) { c.drawLine(x, 0f, x, h, p); x += step }
@@ -255,7 +300,9 @@ private abstract class RetroSkin(
 ) : Skin {
     override fun title(es: Boolean) = if (es) this.es else en
     override fun build(a: MainActivity, v: PlayerViews, card: LinearLayout): Deck? {
-        val plate = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; background = FaceplateDrawable(kind, a.resources.displayMetrics.density); setPadding(a.dp(10), a.dp(6), a.dp(10), a.dp(10)) }
+        // with a background photo the display windows are see-through, so the picture shows behind the text
+        val winColor = if (SkinPhoto.get(a) != null) (a.th.lcd and 0x00FFFFFF) or 0x8C000000.toInt() else a.th.lcd
+        val plate = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; background = FaceplateDrawable(kind, a.resources.displayMetrics.density, SkinPhoto.get(a)); setPadding(a.dp(10), a.dp(6), a.dp(10), a.dp(10)) }
         // title strip:  ═══ LABEL ═══
         val bar = LinearLayout(a).apply { gravity = Gravity.CENTER_VERTICAL }
         fun line() = View(a).apply { background = GradientDrawable().apply { setColor(Color.parseColor(lineColor)); cornerRadius = a.dp(2).toFloat() } }
@@ -265,7 +312,7 @@ private abstract class RetroSkin(
         plate.addView(bar, a.lp(fullLP(), wrapLP(), 0f, 0, 0, 0, 6))
         fun window() = LinearLayout(a).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_VERTICAL
-            background = GradientDrawable().apply { setColor(a.th.lcd); cornerRadius = a.dp(4).toFloat(); setStroke(a.dp(2), Color.parseColor(windowEdge)) }
+            background = GradientDrawable().apply { setColor(winColor); cornerRadius = a.dp(4).toFloat(); setStroke(a.dp(2), Color.parseColor(windowEdge)) }
             setPadding(a.dp(8), a.dp(4), a.dp(8), a.dp(4))
         }
         val row = LinearLayout(a)
@@ -282,7 +329,7 @@ private abstract class RetroSkin(
         iw.addView(v.marq, a.lp(fullLP(), wrapLP())); iw.addView(v.song, a.lp(fullLP(), wrapLP()))
         row.addView(iw, a.lp(0, a.dp(58), 1f))
         plate.addView(row, a.lp(fullLP(), a.dp(58)))
-        val strip = LinearLayout(a).apply { background = GradientDrawable().apply { setColor(a.th.lcd); cornerRadius = a.dp(4).toFloat(); setStroke(a.dp(2), Color.parseColor(windowEdge)) }; setPadding(a.dp(6), a.dp(4), a.dp(6), a.dp(4)) }
+        val strip = LinearLayout(a).apply { background = GradientDrawable().apply { setColor(winColor); cornerRadius = a.dp(4).toFloat(); setStroke(a.dp(2), Color.parseColor(windowEdge)) }; setPadding(a.dp(6), a.dp(4), a.dp(6), a.dp(4)) }
         strip.addView(v.viz, a.lp(fullLP(), a.dp(40)))
         plate.addView(strip, a.lp(fullLP(), wrapLP(), 0f, 0, 6))
         card.addView(plate, a.lp(fullLP(), wrapLP()))
