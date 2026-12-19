@@ -97,11 +97,89 @@ val BACKUP = listOf(
 /** Region keys: "AR" = whole country, "AR:Mendoza" = one province/state of it. */
 fun ccOf(key: String) = key.substringBefore(':')
 fun stateOf(key: String) = if (key.contains(':')) key.substringAfter(':') else ""
+/**
+ * Places that put a station in a province / state. The directory often leaves a station's state empty
+ * (or puts its city there), so a station also counts when its state, name or tags name one of these.
+ * Ambiguous names (towns that also exist in other provinces) are left out on purpose.
+ */
+val REGION_PLACES = mapOf(
+    "AR:Mendoza" to listOf("mendoza", "mendocino", "mendocina", "godoy cruz", "guaymallen", "lujan de cuyo", "san rafael", "tunuyan",
+        "malargue", "tupungato", "general alvear", "uspallata", "valle de uco", "nihuil", "maipu mendoza", "las heras mendoza"),
+    "CA:Ontario" to listOf("ontario", "toronto", "ottawa", "mississauga", "brampton", "hamilton", "london", "kitchener", "waterloo",
+        "windsor", "sudbury", "thunder bay", "kingston", "barrie", "oshawa", "peterborough", "guelph", "st catharines", "niagara",
+        "markham", "belleville", "sault ste marie", "north bay", "timmins", "cornwall", "brantford", "sarnia", "oakville",
+        "burlington", "orillia", "owen sound", "chatham", "cambridge", "pembroke", "kenora", "muskoka", "durham", "gta", "cobourg",
+        "collingwood", "woodstock", "stratford", "leamington", "elliot lake", "kirkland lake", "huntsville", "parry sound", "napanee")
+)
+
+/** Short forms the directory sometimes uses as the state ("ON" for Ontario), already normalised. */
+val REGION_ABBR = mapOf("CA:Ontario" to " on ", "AR:Mendoza" to " mza ")
+
+/** Lower case, no accents, only letters/digits separated by single spaces (and a space at each end). */
+fun normPlace(t: String): String =
+    " " + java.text.Normalizer.normalize(t.lowercase(), java.text.Normalizer.Form.NFD)
+        .replace(Regex("\\p{M}+"), "").replace(Regex("[^a-z0-9]+"), " ").trim() + " "
+
+/** The places of a region key (its own name first). */
+fun placesOf(key: String): List<String> = (listOf(stateOf(key).lowercase()) + (REGION_PLACES[key] ?: emptyList())).distinct()
+
+/** Stations known to broadcast from a region even though the directory leaves their province blank (Mendoza: the
+ *  stations listed on radios-argentinas.org/radio/mendoza that also exist in radio-browser, matched by name). */
+val REGION_IDS: Map<String, Set<String>> = mapOf("AR:Mendoza" to setOf(
+    "4fd249a7-fe1d-4eba-8959-7758af0d6283",
+    "d03caa95-b5b5-46aa-a757-694b5b6e683e",
+    "1610b523-af82-4498-8268-143d6e675689",
+    "4eaef9f3-41a3-47f2-80fa-a29ce1a1ca95",
+    "3cd85ff7-8115-47de-afbb-4aa379598cec",
+    "0cde627b-29bb-472a-bb03-e0a6a9ab143b",
+    "03576e6b-39ab-4217-96af-40c757096197",
+    "f15af84b-34b3-43ba-a039-b80435ae2b6a",
+    "637c8f54-4289-4fd7-bec5-71d610622f38",
+    "0f5450f3-c703-4eb6-8133-4fa484bdd183",
+    "52e8f220-0ac1-46b5-88fb-52ff2e5c40c7",
+    "363eb06b-1028-4320-8176-645fd1232794",
+    "d3620a48-d512-4b71-ad68-5d47d85d493b",
+    "962ca311-0601-11e8-ae97-52543be04c81",
+    "d35d966d-e075-4bcd-b927-ed6730d15d37",
+    "bb25dda1-9635-4356-b99d-f4505a872d6a",
+    "a689f23c-07e8-4945-8c47-d97d42969307",
+    "41084b4e-ec96-4a68-bc4f-4e1214deabed",
+    "8eac4a93-bafe-4dac-870a-e413bb193494",
+    "54a889e3-d464-4c39-a8e0-1c4291242d2b",
+    "fb2d2d97-d9a0-456f-8a44-982fc0fa3a55",
+    "a7117948-a8f0-4a82-8263-75b523bea3ed",
+    "5d4c99e1-7648-41b4-a2b2-d230ae62f7be",
+    "e54cdb58-24c6-43b2-bd7c-37624fe2b3f3",
+    "055124b3-640e-4496-8904-cb9bb2bda7c3",
+    "3c130373-851d-4903-a4dc-e2fbc28e24b4",
+    "2f81092c-c81d-4897-ba47-6aeafc3f070d",
+    "0df0e998-0342-4c91-9ab0-2d69cc7be7e8",
+    "bbdb1401-e3b2-4ddb-a415-fdb52774f1a8",
+    "1ae709aa-96b5-4742-a76d-6e18b79b7b45",
+    "47b5851d-7ec8-4055-9780-0230d9070abd",
+    "2ab7744b-4ba2-4d3d-a72d-5feaf58a4175",
+    "f503b363-f832-4479-833e-a27dd17b5c2c",
+    "def00be2-f55a-4b45-95e5-780e8d6e8375",
+    "0df8c8e2-3534-450e-b49f-57b0df4da67f",
+    "d51003e7-3f63-4b8e-b541-920247798beb",
+    "536644f4-234f-4135-b3d4-2adcd9d88124",
+    "d624a5b7-85c7-40a2-a990-9fd9c4ed3d7d",
+    "bd4ca994-5d84-41e6-a671-50f3ff9e28c8",
+    "eccafccb-21f5-4a04-8417-ef3a61d42c34",
+    "4997c836-d83e-4737-b7a9-32bf89a145a5",
+    "b23d1c81-da2b-45b3-a1d8-0d3b2b6f7104"))
 fun matchesRegion(s: Station, key: String): Boolean {
     if (key.isEmpty()) return true
     if (s.cc != ccOf(key)) return false
     val st = stateOf(key)
-    return st.isEmpty() || s.state.equals(st, ignoreCase = true)
+    if (st.isEmpty()) return true
+    if (REGION_IDS[key]?.contains(s.id) == true) return true
+    val places = placesOf(key).map { normPlace(it) }
+    val state = normPlace(s.state)
+    // A station whose state names another province/state isn't counted, even if a place word appears in its name.
+    if (state.isNotBlank()) return places.any { state.contains(it) } || state == REGION_ABBR[key]
+    val text = normPlace(s.title + " " + s.tags)
+    return places.any { text.contains(it) }
 }
 
 /** A music genre the user can filter by. [match] = words looked for in a station's tags / name, [api] = tags asked to the directory. */

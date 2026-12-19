@@ -105,7 +105,8 @@ object Discovery {
 
     fun plan(p: SharedPreferences, cc: String, q: String, g: Genre? = null): List<Req> {
         if (g != null) return planGenre(p, cc, q, g)
-        val limit = 60
+        // a province / state is small enough to read in big pages (Ontario has ~450 stations, Mendoza ~40)
+        val limit = if (stateOf(cc).isNotEmpty()) 300 else 60
         val key = "$cc|${q.lowercase()}"
         val base = StringBuilder("/json/stations/search?limit=$limit&hidebroken=true")
         if (cc.isNotEmpty()) base.append("&countrycode=").append(ccOf(cc))
@@ -118,6 +119,23 @@ object Discovery {
         if (q.isNotEmpty()) main.append("&name=").append(java.net.URLEncoder.encode(q, "UTF-8"))
         main.append("&order=clickcount&reverse=true&offset=").append(off)
         reqs.add(Req(main.toString()) { n -> p.edit().putInt("off_$key", if (n < limit) 0 else off + limit).apply() })
+
+        // 1b) a province / state (Mendoza, Ontario…): the directory rarely fills in the state, so also look in the
+        //     whole country for stations named after the region or one of its towns (a few different towns each run).
+        if (stateOf(cc).isNotEmpty() && q.isEmpty()) {
+            val country = "/json/stations/search?limit=100&hidebroken=true&countrycode=" + ccOf(cc)
+            val places = placesOf(cc)
+            val k = "place_$cc"; val start = p.getInt(k, 0)
+            val pick = (listOf(places[0]) + (0 until 3).map { places[(1 + (start + it) % (places.size - 1).coerceAtLeast(1)).coerceAtMost(places.size - 1)] }).distinct()
+            p.edit().putInt(k, (start + 3) % (places.size - 1).coerceAtLeast(1)).apply()
+            // stations known to be from this region whose province the directory leaves blank: fetched by id, one request
+            REGION_IDS[cc]?.let { ids -> reqs.add(Req("/json/stations/byuuid?uuids=" + ids.joinToString(",")) { }) }
+            for (pl in pick) {
+                val enc = java.net.URLEncoder.encode(pl, "UTF-8")
+                reqs.add(Req("$country&name=$enc&order=clickcount&reverse=true") { })
+                reqs.add(Req("$country&tag=$enc&order=clickcount&reverse=true") { })
+            }
+        }
 
         // 2) random sample: different stations on every run
         val rnd = StringBuilder(base)

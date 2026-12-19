@@ -460,7 +460,8 @@ class MainActivity : Activity() {
         val k = "$cc|${genre?.id}"
         val n = StationDb.countFor(cc, genre)
         refreshTop()
-        if (n < 40 && fetched.add(k) || n == 0) loadStations()
+        val few = if (stateOf(cc).isNotEmpty() && genre == null) 200 else 40 // provinces are read whole once per run
+        if (n < few && fetched.add(k) || n == 0) loadStations()
     }
 
     private fun parseStations(body: String): List<Station> {
@@ -1036,7 +1037,7 @@ class MainActivity : Activity() {
     private val QUICK get() = listOf(
         "US" to tr("🇺🇸 USA", "🇺🇸 EE.UU."), "AR" to "🇦🇷 Argentina", "UA" to tr("🇺🇦 Ukraine", "🇺🇦 Ucrania"),
         "MX" to tr("🇲🇽 Mexico", "🇲🇽 México"), "ES" to tr("🇪🇸 Spain", "🇪🇸 España"), "CA" to tr("🇨🇦 Canada", "🇨🇦 Canadá"),
-        "AU" to "🇦🇺 Australia", "AR:Mendoza" to "🍇 Mendoza (AR)", "KR" to tr("🇰🇷 South Korea", "🇰🇷 Corea del Sur"), "" to tr("🌍 All", "🌍 Todo")
+        "AU" to "🇦🇺 Australia", "AR:Mendoza" to "🍇 Mendoza (AR)", "CA:Ontario" to "🍁 Ontario (CA)", "KR" to tr("🇰🇷 South Korea", "🇰🇷 Corea del Sur"), "" to tr("🌍 All", "🌍 Todo")
     )
 
     /** Second row of chips: pick a genre to list every station of it (worldwide, or inside the chosen country / region). */
