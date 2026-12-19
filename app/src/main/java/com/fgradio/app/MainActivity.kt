@@ -53,6 +53,9 @@ import java.net.URLEncoder
 import kotlin.math.hypot
 import kotlin.math.pow
 
+/** The player connection carried across a screen recreation (language, skin, colors, rotation). */
+private var keptController: MediaController? = null
+
 class MainActivity : Activity() {
 
     private val ui = Handler(Looper.getMainLooper())
@@ -188,7 +191,10 @@ class MainActivity : Activity() {
         ui.removeCallbacksAndMessages(null)
         releaseViz()
         try { controller?.removeListener(playerListener) } catch (e: Exception) { AppLog.e("ui", "removeListener", e) }
-        try { controller?.release() } catch (e: Exception) { AppLog.e("ui", "controller.release", e) }
+        // Recreated for a language / skin / color / rotation change: hand the live connection to the next screen instead of
+        // dropping it. Reconnecting re-sends the whole queue (400+ stations in Ontario) and froze the app for ~5 s.
+        if (isChangingConfigurations && controller?.isConnected == true) keptController = controller
+        else try { controller?.release() } catch (e: Exception) { AppLog.e("ui", "controller.release", e) }
         controller = null
         connecting?.let { try { MediaController.releaseFuture(it) } catch (e: Exception) { } }
         connecting = null
@@ -217,8 +223,20 @@ class MainActivity : Activity() {
 
     private fun connect() {
         if (controller != null || connecting != null) return // one controller per activity (it used to leak one per tab change)
-        val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
-        val f = MediaController.Builder(this, token).buildAsync()
+        keptController?.let { k ->
+            keptController = null
+            if (k.isConnected) {
+                controller = k
+                AppLog.i("player", "controller reused playing=${k.isPlaying} items=${k.mediaItemCount}")
+                k.addListener(playerListener)
+                refreshPlayerUi()
+                return
+            }
+            try { k.release() } catch (e: Exception) { }
+        }
+        val token = SessionToken(applicationContext, ComponentName(applicationContext, PlaybackService::class.java))
+        // built on the application context so the connection can outlive one screen (see onDestroy)
+        val f = MediaController.Builder(applicationContext, token).buildAsync()
         connecting = f
         AppLog.i("player", "connecting controller")
         f.addListener({
