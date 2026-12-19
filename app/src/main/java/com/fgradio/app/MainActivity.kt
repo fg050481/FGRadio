@@ -301,8 +301,11 @@ class MainActivity : Activity() {
         val songText = if (info != null) info.line() else if (now.isNotEmpty() && now != station) now else ""
         val stationText = if (station.isEmpty()) tr("FGRADIO — search a station or open your MP3s", "FGRADIO — busca una estación o abre tus MP3")
             else if (info != null && info.artist.isNotEmpty()) "${info.artist} – ${info.title.ifEmpty { station }}" else station
-        val art = info?.art
-        for (v in vizViews) if (v.art !== art) v.art = art
+        // picture in the display: the song's cover, or the station's logo (small), or its flag when there's no logo
+        val st = if (!local && item != null) stationFor(item.mediaId) else null
+        val art = info?.art ?: if (st != null) logoFor(st) else null
+        val badge = if (art == null && item != null && !local) (st?.cc?.takeIf { it.length == 2 }?.let { flag(it) } ?: "📻") else null
+        for (v in vizViews) { v.artFaint = info?.art != null; if (v.art !== art) v.art = art; if (v.badge != badge) v.badge = badge }
         if (marq.text.toString() != stationText) marq.text = stationText
         // the song details line is long: smaller text for it (the skin's own size for radio "now playing")
         if (songSizePx == 0f) songSizePx = song.textSize
@@ -323,6 +326,24 @@ class MainActivity : Activity() {
     }
 
     private var songSizePx = 0f
+    private var stId = ""; private var stNow: Station? = null
+    private fun stationFor(id: String): Station? {
+        if (id == stId) return stNow
+        stId = id
+        stNow = radio.firstOrNull { it.id == id } ?: favs.firstOrNull { it.id == id } ?: urls.firstOrNull { it.id == id } ?: StationDb.all().firstOrNull { it.s.id == id }?.s
+        return stNow
+    }
+    private var logoUrl = ""; private var logoNow: android.graphics.Bitmap? = null
+    /** The station logo for the display (loaded once in the background; null meanwhile or when there isn't one). */
+    private fun logoFor(s: Station): android.graphics.Bitmap? {
+        if (s.logo == logoUrl) return logoNow
+        logoUrl = s.logo; logoNow = null
+        if (s.logo.startsWith("http")) {
+            val want = s.logo
+            Logos.fetch(this, want) { b -> if (logoUrl == want && !isDestroyed) { logoNow = b; refreshPlayerUi() } }
+        }
+        return null
+    }
     private var infoUrl = ""
     private var infoNow: SongInfo? = null
     /** Song details for the display: read once per song in the background, then the display refreshes. */
@@ -949,7 +970,6 @@ class MainActivity : Activity() {
         playBtn.setTextColor(th.led)
         cb("⏹", 1f) { controller?.stop() }
         cb("⏭", 1f) { controller?.let { skipNext(it) } }
-        cb("⏏", 1f) { pickFiles() }
         try { Skins.byId(skin).styleControls(this, ctrl, playBtn) } catch (t: Throwable) { AppLog.e("skin", "styleControls failed", t) }
         card.addView(ctrl)
 
@@ -1603,7 +1623,7 @@ class MainActivity : Activity() {
         msg.visibility = View.GONE
         if (i == 4) buildEq()
         if (i == 1 && favs.isEmpty()) { msg.visibility = View.VISIBLE; msg.text = tr("No favorites yet.\nTap ☆ on a station to save it.", "Aún no tienes favoritas.\nToca ☆ en una estación para guardarla.") }
-        if (i == 2 && files.isEmpty()) { msg.visibility = View.VISIBLE; msg.text = tr("Tap ＋ ADD (or ⏏ in the player) to add music from your phone.", "Toca ＋ AGREGAR (o ⏏ en el reproductor) para agregar música de tu teléfono.") }
+        if (i == 2 && files.isEmpty()) { msg.visibility = View.VISIBLE; msg.text = tr("Tap ＋ ADD to add music from your phone.", "Toca ＋ AGREGAR para agregar música de tu teléfono.") }
         if (i == 3 && urls.isEmpty()) { msg.visibility = View.VISIBLE; msg.text = tr("Paste any stream URL (MP3, AAC, HLS) and save it.", "Pega la URL de cualquier stream (MP3, AAC, HLS) y guárdala.") }
         if (i == 0 && radio.isEmpty() && !loading) { msg.visibility = View.VISIBLE; msg.text = tr("Tap ↻ to discover stations.", "Toca ↻ para descubrir estaciones.") }
         adapter.notifyDataSetChanged()

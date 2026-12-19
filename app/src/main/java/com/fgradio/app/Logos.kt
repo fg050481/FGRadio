@@ -112,6 +112,13 @@ object Logos {
         return false
     }
 
+    /** The logo as a picture (memory → disk → network, same rules as the list), for the player display. */
+    fun fetch(c: Context, url: String, onBitmap: (Bitmap) -> Unit) {
+        mem.get(url)?.let { onBitmap(it); return }
+        val iv = ImageView(c)
+        bind(c, url, iv) { (iv.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap?.let(onBitmap) }
+    }
+
     private fun download(url: String): ByteArray? {
         var u = url; var hops = 0
         while (hops++ < 4) {

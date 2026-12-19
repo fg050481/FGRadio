@@ -83,11 +83,35 @@ class VisualizerView(ctx: Context) : View(ctx) {
     /** Cover picture of the song playing (from the file): a faint full background + a small sharp copy in the corner. */
     var art: android.graphics.Bitmap? = null
         set(v) { field = v; invalidate() }
+    /** true = song cover (faint background too); false = station logo (only the small square, on a light tile) */
+    var artFaint = true
+    /** shown in the corner when there's no picture: the station's flag (or 📻) */
+    var badge: String? = null
+        set(v) { field = v; invalidate() }
+    private val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
     private val artPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val artClip = Path()
     private fun drawArt(c: Canvas, w: Float, h: Float) {
-        val b = art ?: return
         if (w <= 0f || h <= 0f) return
+        val b = art
+        if (b == null) {
+            val t = badge ?: return
+            val s = h * 0.5f
+            badgePaint.textSize = s * 0.8f; badgePaint.alpha = 220
+            c.drawText(t, w - h * 0.07f - s / 2, h * 0.07f + s * 0.8f, badgePaint)
+            return
+        }
+        if (!artFaint) {
+            val s = h * 0.55f; val m = h * 0.07f
+            val dst = android.graphics.RectF(w - s - m, m, w - m, m + s)
+            artPaint.alpha = 235
+            badgePaint.color = Color.WHITE; badgePaint.alpha = 225
+            c.drawRoundRect(dst, s * 0.14f, s * 0.14f, badgePaint)
+            val k = minOf(dst.width() * 0.88f / b.width, dst.height() * 0.88f / b.height)
+            val bw = b.width * k; val bh = b.height * k
+            c.drawBitmap(b, null, android.graphics.RectF(dst.centerX() - bw / 2, dst.centerY() - bh / 2, dst.centerX() + bw / 2, dst.centerY() + bh / 2), artPaint)
+            return
+        }
         val k = maxOf(w / b.width, h / b.height)
         val cw = w / k; val ch = h / k
         val src = android.graphics.Rect(((b.width - cw) / 2).toInt(), ((b.height - ch) / 2).toInt(), ((b.width + cw) / 2).toInt(), ((b.height + ch) / 2).toInt())
