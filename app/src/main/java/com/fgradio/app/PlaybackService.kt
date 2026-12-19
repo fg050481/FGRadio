@@ -32,6 +32,8 @@ class PlaybackService : MediaSessionService() {
         @Volatile var equalizer: Equalizer? = null
         /** True while a station is starting or re-buffering: logo downloads wait so the stream gets the bandwidth. */
         @Volatile var loadingAudio = false
+        /** A newly chosen station that gives no audio within this time (while online) is skipped. */
+        const val DEAD_MS = 6_000L
     }
 
     private var session: MediaSession? = null
@@ -59,20 +61,27 @@ class PlaybackService : MediaSessionService() {
         cm.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
     } catch (e: Exception) { true }
 
+    /** Checks a newly chosen station 6 s after it was chosen: no audio yet (and the internet works) = dead -> next station. */
+    private val deadCheck = object : Runnable {
+        override fun run() {
+            if (!wantPlay || itemPlayed || player.mediaItemCount <= 1 || player.playbackState == Player.STATE_READY) return
+            if (!online()) {
+                // no signal: not the station's fault. Look again every 2 s; once online it gets a fresh 6 s.
+                itemStartedAt = SystemClock.elapsedRealtime(); handler.postDelayed(this, 2_000); return
+            }
+            val waited = SystemClock.elapsedRealtime() - itemStartedAt
+            if (waited < DEAD_MS) { handler.postDelayed(this, DEAD_MS - waited); return }
+            AppLog.w("service", "no audio from '${player.currentMediaItem?.mediaMetadata?.title}' after ${waited / 1000} s (${player.currentMediaItem?.localConfiguration?.uri}) -> next")
+            player.currentMediaItem?.mediaId?.let { id ->
+                val p = getSharedPreferences("fg", Context.MODE_PRIVATE)
+                p.edit().putInt("dead_$id", p.getInt("dead_$id", 0) + 1).apply()
+            }
+            player.seekToNextMediaItem(); player.prepare(); player.playWhenReady = true
+        }
+    }
+
     private val watchdog = object : Runnable {
         override fun run() {
-            // A station that gives no audio 15 s after being chosen, while the internet works, is dead or blocked: go to the next.
-            // (Without a signal it waits instead, and plays when the signal comes back.)
-            if (wantPlay && !itemPlayed && itemStartedAt > 0 && player.mediaItemCount > 1 &&
-                SystemClock.elapsedRealtime() - itemStartedAt > 15_000 && player.playbackState != Player.STATE_READY && online()
-            ) {
-                AppLog.w("service", "no audio from '${player.currentMediaItem?.mediaMetadata?.title}' after 15 s (${player.currentMediaItem?.localConfiguration?.uri}) -> next")
-                player.currentMediaItem?.mediaId?.let { id ->
-                    val p = getSharedPreferences("fg", Context.MODE_PRIVATE)
-                    p.edit().putInt("dead_$id", p.getInt("dead_$id", 0) + 1).apply()
-                }
-                player.seekToNextMediaItem(); player.prepare(); player.playWhenReady = true
-            }
             // Stuck "buffering" for 20 s on a live stream -> reconnect.
             if (player.playWhenReady && bufferingSince > 0 &&
                 SystemClock.elapsedRealtime() - bufferingSince > 20_000
@@ -147,6 +156,7 @@ class PlaybackService : MediaSessionService() {
                 errorRetries = 0
                 handler.removeCallbacks(retryRun)
                 itemStartedAt = SystemClock.elapsedRealtime(); itemPlayed = false
+                handler.removeCallbacks(deadCheck); handler.postDelayed(deadCheck, DEAD_MS)
                 if (item != null && wantPlay) {
                     if (!player.playWhenReady) player.playWhenReady = true
                     if (player.playbackState == Player.STATE_IDLE || player.playbackState == Player.STATE_ENDED) {
