@@ -56,7 +56,6 @@ class LiveTimeView(ctx: Context) : TextView(ctx) {
         if (text?.toString() != "LIVE") { super.onDraw(c); return }
         val w = (width - paddingLeft - paddingRight).toFloat(); val h = (height - paddingTop - paddingBottom).toFloat()
         c.save(); c.translate(paddingLeft.toFloat(), paddingTop.toFloat())
-        val t = SystemClock.uptimeMillis() / 1000f
         val cx = w / 2
         // "LIVE" at the bottom
         p.style = Paint.Style.FILL; p.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD); p.textAlign = Paint.Align.CENTER
@@ -67,21 +66,18 @@ class LiveTimeView(ctx: Context) : TextView(ctx) {
         val top = h - p.textSize * 1.15f
         val cy = top * 0.52f
         val r = min(top * 0.16f, w * 0.06f)
-        val blink = 0.5f + 0.5f * sin(t * 6.3f)          // ~1 flash per second
-        p.alpha = (40 + 60 * blink).toInt(); c.drawCircle(cx, cy, r * 1.9f, p)   // glow
-        p.alpha = (150 + 105 * blink).toInt(); c.drawCircle(cx, cy, r, p)
+        p.alpha = 90; c.drawCircle(cx, cy, r * 1.9f, p)   // glow
+        p.alpha = 255; c.drawCircle(cx, cy, r, p)
         p.style = Paint.Style.STROKE; p.strokeWidth = r * 0.5f; p.strokeCap = Paint.Cap.ROUND
-        val step = ((t * 3f) % 4f).toInt()                 // waves light up from the inside out
         for (i in 0 until 3) {
             val rr = r * (2.0f + i * 1.35f)
             if (rr * 0.62f > cy + r * 0.3f || rr > w / 2 - p.strokeWidth) break
-            p.alpha = if (i < step) 255 else 70
+            p.alpha = 255
             oval.set(cx - rr, cy - rr, cx + rr, cy + rr)
             c.drawArc(oval, -38f, 76f, false, p)
             c.drawArc(oval, 142f, 76f, false, p)
         }
         p.style = Paint.Style.FILL
         c.restore()
-        if (isShown) postInvalidateDelayed(50)
     }
 }
