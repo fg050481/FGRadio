@@ -63,7 +63,7 @@ object DefaultSkin : Skin {
         info.addView(v.marq); info.addView(v.stateTv)
         top.addView(info, a.lp(0, wrapLP(), 1f))
         lcd.addView(top); lcd.addView(v.song)
-        lcd.addView(v.viz, a.lp(fullLP(), a.dp(96), 0f, 0, 6))
+        lcd.addView(v.viz, a.lp(fullLP(), a.dp(56), 0f, 0, 4))
         card.addView(lcd)
         return null
     }

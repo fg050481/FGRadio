@@ -558,7 +558,8 @@ class MainActivity : Activity() {
 
     /** Keeps the selected chip in view, so a filter is never active off-screen. */
     private fun scrollToChip(sv: HorizontalScrollView, row: LinearLayout, index: Int) {
-        sv.post { row.getChildAt(index)?.let { sv.smoothScrollTo((it.left - dp(24)).coerceAtLeast(0), 0) } }
+        // countries and genres share one scrolling line: positions are relative to that line
+        sv.post { row.getChildAt(index)?.let { sv.smoothScrollTo((row.left + it.left - dp(24)).coerceAtLeast(0), 0) } }
     }
 
     /** "Well known right now": clicks in the last 24 h (+ a bonus for a rising trend), all-time votes only break ties. */
@@ -878,7 +879,7 @@ class MainActivity : Activity() {
         card.addView(seek)
 
         val ctrl = LinearLayout(this)
-        fun cb(txt: String, w: Float, f: () -> Unit) = button(txt, 20f) { f() }.also { ctrl.addView(it, lp(0, dp(46), w, 3, 8, 3)) }
+        fun cb(txt: String, w: Float, f: () -> Unit) = button(txt, 18f) { f() }.also { ctrl.addView(it, lp(0, dp(40), w, 3, 6, 3)) }
         cb("⏮", 1f) { controller?.let { if (it.mediaItemCount > 0) it.seekToPreviousMediaItem() } }
         playBtn = cb("▶", 1.5f) { togglePlay() }
         playBtn.setTextColor(th.led)
@@ -890,7 +891,7 @@ class MainActivity : Activity() {
 
         // Volume (the phone's media volume) + "where is the station that's playing?"
         val vol = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        vol.addView(button("🔉", 15f) { stepVolume(-1) }, lp(dp(44), dp(38), 0f, 3, 6))
+        vol.addView(button("🔉", 14f) { stepVolume(-1) }, lp(dp(44), dp(32), 0f, 3, 4))
         volSeek = SeekBar(this).apply {
             max = audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)
             progress = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
@@ -905,11 +906,11 @@ class MainActivity : Activity() {
                 override fun onStopTrackingTouch(sb: SeekBar?) { volDragging = false }
             })
         }
-        vol.addView(volSeek, lp(0, dp(38), 1f, 2, 6, 2))
+        vol.addView(volSeek, lp(0, dp(32), 1f, 2, 4, 2))
         volLabel = tv("", 11f, th.mut, true).apply { typeface = Typeface.MONOSPACE; gravity = Gravity.CENTER; minWidth = dp(38) }
         vol.addView(volLabel, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 6))
-        vol.addView(button("🔊", 15f) { stepVolume(+1) }, lp(dp(44), dp(38), 0f, 3, 6))
-        vol.addView(button("📍", 15f) { locate(switchTab = true) }, lp(dp(44), dp(38), 0f, 6, 6, 3))
+        vol.addView(button("🔊", 14f) { stepVolume(+1) }, lp(dp(44), dp(32), 0f, 3, 4))
+        vol.addView(button("📍", 14f) { locate(switchTab = true) }, lp(dp(44), dp(32), 0f, 6, 4, 3))
         card.addView(vol)
         syncVolume()
         playerCard = card
@@ -937,14 +938,17 @@ class MainActivity : Activity() {
         searchRow.addView(refreshBtn, lp(dp(46), dp(44), 0f, 6))
         pane.addView(searchRow)
 
+        // one scrolling line: countries · | · genres (saves a row for the station list)
         chipsScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        val chipLine = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         chipsRow = LinearLayout(this)
-        chipsScroll.addView(chipsRow)
-        pane.addView(chipsScroll, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 6, 0, 4))
-        genreScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
         genreRow = LinearLayout(this)
-        genreScroll.addView(genreRow)
-        pane.addView(genreScroll, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 0, 0, 4))
+        chipLine.addView(chipsRow)
+        chipLine.addView(View(this).apply { setBackgroundColor(th.mut) }, lp(dp(2), dp(26), 0f, 4, 0, 10))
+        chipLine.addView(genreRow)
+        chipsScroll.addView(chipLine)
+        genreScroll = chipsScroll
+        pane.addView(chipsScroll, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 6, 0, 4))
         // shows when a genre filter is hiding stations (its chip may be scrolled out of sight); one tap clears it
         filterBar = tv("", 12f, th.led).apply {
             background = bg(th.lcd, 10, th.led); setPadding(dp(12), dp(7), dp(12), dp(7)); visibility = View.GONE; isClickable = true
@@ -1271,7 +1275,7 @@ class MainActivity : Activity() {
     private fun buildGenres() {
         genreRow.removeAllViews()
         val all = listOf<Genre?>(null) + GENRES
-        scrollToChip(genreScroll, genreRow, all.indexOfFirst { it?.id == genre?.id }.coerceAtLeast(0))
+        if (genre != null) scrollToChip(genreScroll, genreRow, all.indexOfFirst { it?.id == genre?.id }.coerceAtLeast(0))
         for (g in all) {
             val on = g?.id == genre?.id
             val label = if (g == null) tr("🎵 All genres", "🎵 Todos los géneros") else (if (es) g.es else g.en)
@@ -1290,7 +1294,7 @@ class MainActivity : Activity() {
 
     private fun buildChips() {
         chipsRow.removeAllViews()
-        scrollToChip(chipsScroll, chipsRow, QUICK.indexOfFirst { it.first == cc }.coerceAtLeast(0))
+        if (genre == null) scrollToChip(chipsScroll, chipsRow, QUICK.indexOfFirst { it.first == cc }.coerceAtLeast(0))
         for ((code, name) in QUICK) {
             val on = code == cc
             chipsRow.addView(tv(name, 12f, if (on) Color.WHITE else th.txt).apply {
