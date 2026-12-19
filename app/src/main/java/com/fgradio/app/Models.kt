@@ -12,16 +12,17 @@ data class Station(
     val tags: String = "",
     val local: Boolean = false,
     val state: String = "",
-    val pop: Int = 0 // popularity: directory clicks + votes (0 = unknown yet)
+    val pop: Int = 0, // popularity: directory clicks + votes (0 = unknown yet)
+    val logo: String = "" // the directory's favicon link (may be empty)
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("id", id).put("title", title).put("url", url).put("country", country)
-        .put("cc", cc).put("bitrate", bitrate).put("tags", tags).put("local", local).put("state", state).put("pop", pop)
+        .put("cc", cc).put("bitrate", bitrate).put("tags", tags).put("local", local).put("state", state).put("pop", pop).put("logo", logo)
 
     companion object {
         fun from(o: JSONObject) = Station(
             o.optString("id"), o.optString("title"), o.optString("url"), o.optString("country"),
-            o.optString("cc"), o.optInt("bitrate"), o.optString("tags"), o.optBoolean("local"), o.optString("state"), o.optInt("pop")
+            o.optString("cc"), o.optInt("bitrate"), o.optString("tags"), o.optBoolean("local"), o.optString("state"), o.optInt("pop"), o.optString("logo")
         )
     }
 }

@@ -31,6 +31,7 @@ import android.view.inputmethod.EditorInfo
 import android.widget.BaseAdapter
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ListView
@@ -496,7 +497,7 @@ class MainActivity : Activity() {
                     o.optString("stationuuid"), o.optString("name").trim().ifEmpty { tr("Unnamed", "Sin nombre") }, url,
                     o.optString("country"), o.optString("countrycode"), o.optInt("bitrate"),
                     o.optString("tags").split(",").map { it.trim() }.filter { it.isNotEmpty() }.take(8).joinToString(", "),
-                    false, o.optString("state").trim(), popularity(o)
+                    false, o.optString("state").trim(), popularity(o), o.optString("favicon").trim()
                 ))
             }
         } catch (e: Exception) { }
@@ -1048,6 +1049,11 @@ class MainActivity : Activity() {
         items.add("🎨 " + tr("Colors & seasonal themes…", "Colores y temas de temporada…"))
         val logIdx = items.size
         items.add("🪵 " + tr("Logs", "Logs"))
+        val logosIdx = items.size
+        val lm = Logos.mode(this)
+        items.add("🖼 " + tr("Station logos: ", "Logos de estaciones: ") + listOf(tr("Always", "Siempre"), tr("Wi-Fi only", "Solo Wi-Fi"), tr("Off", "Apagado"))[lm])
+        val statsIdx = items.size
+        items.add("📊 " + tr("Logo stats", "Estadísticas de logos"))
         android.app.AlertDialog.Builder(this).setTitle(tr("Skins", "Temas"))
             .setItems(items.toTypedArray()) { _, w ->
                 when {
@@ -1060,8 +1066,30 @@ class MainActivity : Activity() {
                     }
                     w == colorsIdx -> pickTheme()
                     w == logIdx -> logDialog()
+                    w == logosIdx -> logoModeDialog()
+                    w == statsIdx -> logoStatsDialog()
                 }
             }.setNegativeButton(tr("Close", "Cerrar"), null).show()
+    }
+
+    private fun logoModeDialog() {
+        val names = arrayOf(tr("Always", "Siempre"), tr("Only on Wi-Fi (cached logos still show)", "Solo con Wi-Fi (los guardados se ven igual)"), tr("Off", "Apagado"))
+        android.app.AlertDialog.Builder(this).setTitle(tr("Station logos", "Logos de estaciones"))
+            .setSingleChoiceItems(names, Logos.mode(this)) { d, w ->
+                prefs.edit().putInt("logos", w).apply(); AppLog.i("logos", "mode -> $w"); d.dismiss(); adapter.notifyDataSetChanged()
+            }.setNegativeButton(tr("Close", "Cerrar"), null).show()
+    }
+
+    private fun logoStatsDialog() {
+        val (n, size) = Logos.diskUsage(this)
+        val withLogo = StationDb.all().count { it.s.logo.isNotEmpty() }
+        val txt = tr("Since the app was opened:", "Desde que se abrió la app:") + "\n" + Logos.stats().replace(" · ", "\n") +
+            "\n\n" + tr("Saved on the phone: $n logos, ${size / 1024} KB", "Guardados en el teléfono: $n logos, ${size / 1024} KB") +
+            "\n" + tr("Stations with a logo link: $withLogo of ${StationDb.size()}", "Estaciones con logo: $withLogo de ${StationDb.size()}")
+        AppLog.i("logos", "stats: " + Logos.stats() + " · disk=$n/${size / 1024}KB")
+        android.app.AlertDialog.Builder(this).setTitle(tr("Logo stats", "Estadísticas de logos")).setMessage(txt)
+            .setNeutralButton(tr("Clear saved logos", "Borrar logos guardados")) { _, _ -> Logos.clear(this); adapter.notifyDataSetChanged() }
+            .setNegativeButton(tr("Close", "Cerrar"), null).show()
     }
 
     /** Saves the skin and rebuilds the screen. The recreate is posted after the visualizer is released so the old and new activity never fight over the audio session. */
@@ -1227,7 +1255,17 @@ class MainActivity : Activity() {
             val row = LinearLayout(this@MainActivity).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(8), dp(9), dp(4), dp(9)) }
             val current = controller?.currentMediaItem?.mediaId == s.id
             row.background = bg(if (current) Color.argb(40, Color.red(th.led), Color.green(th.led), Color.blue(th.led)) else Color.TRANSPARENT, 8)
-            row.addView(tv(if (s.local) "🎵" else flag(s.cc), 22f).apply { gravity = Gravity.CENTER }, lp(dp(42), ViewGroup.LayoutParams.WRAP_CONTENT))
+            // icon cell: the flag, replaced by the station logo when one loads (only for rows on screen)
+            val cell = FrameLayout(this@MainActivity)
+            val flagTv = tv(if (s.local) "🎵" else flag(s.cc), 22f).apply { gravity = Gravity.CENTER }
+            cell.addView(flagTv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            if (!s.local && s.logo.isNotEmpty()) {
+                val iv = ImageView(this@MainActivity).apply { scaleType = ImageView.ScaleType.FIT_CENTER; clipToOutline = true; background = bg(Color.WHITE, 6) }
+                iv.visibility = View.GONE
+                cell.addView(iv, FrameLayout.LayoutParams(dp(34), dp(34), Gravity.CENTER))
+                Logos.bind(this@MainActivity, s.logo, iv) { iv.visibility = View.VISIBLE; flagTv.visibility = View.INVISIBLE }
+            }
+            row.addView(cell, lp(dp(42), dp(38)))
             val col = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
             col.addView(tv(s.title, 15f, if (current) th.led else th.txt).apply { isSingleLine = true; ellipsize = TextUtils.TruncateAt.END })
             val sub = (if (tab == 0 && isNewStation(s.id)) "🆕 " else "") + (if (s.country.isNotEmpty()) s.country else "") + (if (s.bitrate > 0) " · ${s.bitrate}k" else "") + (if (s.tags.isNotEmpty()) " · ${s.tags}" else "")

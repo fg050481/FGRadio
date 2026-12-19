@@ -48,8 +48,9 @@ object StationDb {
             if (s.id.isEmpty()) continue
             val old = map[s.id]
             if (old != null) { // already known: only learn its province/state if it was missing
-                if ((old.s.state.isEmpty() && s.state.isNotEmpty()) || s.tags.length > old.s.tags.length || s.pop != old.s.pop)
-                    map[s.id] = Found(old.s.copy(state = if (old.s.state.isEmpty()) s.state else old.s.state, tags = if (s.tags.length > old.s.tags.length) s.tags else old.s.tags, pop = s.pop), old.at)
+                if ((old.s.state.isEmpty() && s.state.isNotEmpty()) || s.tags.length > old.s.tags.length || s.pop != old.s.pop || (s.logo.isNotEmpty() && s.logo != old.s.logo))
+                    map[s.id] = Found(old.s.copy(state = if (old.s.state.isEmpty()) s.state else old.s.state, tags = if (s.tags.length > old.s.tags.length) s.tags else old.s.tags, pop = s.pop,
+                        logo = s.logo.ifEmpty { old.s.logo }), old.at)
                 continue
             }
             val nu = normUrl(s.url)
