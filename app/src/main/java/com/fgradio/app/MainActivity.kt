@@ -581,7 +581,19 @@ class MainActivity : Activity() {
             var reached = false; var added = 0
             val merged = ArrayList<Station>()
             for ((i, r) in reqs.withIndex()) { val l = results[i]; if (l != null) { reached = true; r.onDone(l.size); merged.addAll(l) } }
-            if (reached) { added = StationDb.add(merged, startAt); StationDb.save(this); prefs.edit().putLong("lastRun", startAt).apply() }
+            // second source (IPRD): the country's list, at most once a day; added after radio-browser so its duplicates are skipped
+            val country = ccOf(code)
+            if (country.length == 2 && q.isEmpty() && System.currentTimeMillis() - prefs.getLong("iprd_$country", 0) > Iprd.DAY_MS) {
+                val r = Iprd.fetch(country)
+                if (r != null) {
+                    val before = StationDb.size()
+                    if (reached) { added += StationDb.add(merged, startAt); merged.clear() }
+                    val n = StationDb.add(r.stations, startAt); added += n; reached = true
+                    prefs.edit().putLong("iprd_$country", System.currentTimeMillis()).apply()
+                    AppLog.i("iprd", "cc=$country got=${r.stations.size} new=$n (db $before -> ${StationDb.size()}) ${r.bytes / 1024} KB in ${r.ms} ms from ${r.host}")
+                } else AppLog.w("iprd", "cc=$country unreachable")
+            }
+            if (reached) { added += StationDb.add(merged, startAt); StationDb.save(this); prefs.edit().putLong("lastRun", startAt).apply() }
             runOnUiThread {
                 if (my != reqId) return@runOnUiThread
                 loading = false
@@ -1054,6 +1066,8 @@ class MainActivity : Activity() {
         items.add("🖼 " + tr("Station logos: ", "Logos de estaciones: ") + listOf(tr("Always", "Siempre"), tr("Wi-Fi only", "Solo Wi-Fi"), tr("Off", "Apagado"))[lm])
         val statsIdx = items.size
         items.add("📊 " + tr("Logo stats", "Estadísticas de logos"))
+        val srcIdx = items.size
+        items.add("ℹ️ " + tr("Station sources", "Fuentes de estaciones"))
         android.app.AlertDialog.Builder(this).setTitle(tr("Skins", "Temas"))
             .setItems(items.toTypedArray()) { _, w ->
                 when {
@@ -1068,6 +1082,10 @@ class MainActivity : Activity() {
                     w == logIdx -> logDialog()
                     w == logosIdx -> logoModeDialog()
                     w == statsIdx -> logoStatsDialog()
+                    w == srcIdx -> android.app.AlertDialog.Builder(this).setTitle(tr("Station sources", "Fuentes de estaciones"))
+                        .setMessage("• Radio Browser — radio-browser.info\n• IPRD, International Public Radio Directory — github.com/iprd-org/iprd (MIT License, © IPRD Contributors)\n\n" +
+                            tr("Saved: ${StationDb.size()} stations, ${StationDb.all().count { it.s.id.startsWith("iprd-") }} from IPRD.", "Guardadas: ${StationDb.size()} estaciones, ${StationDb.all().count { it.s.id.startsWith("iprd-") }} de IPRD."))
+                        .setNegativeButton(tr("Close", "Cerrar"), null).show()
                 }
             }.setNegativeButton(tr("Close", "Cerrar"), null).show()
     }
