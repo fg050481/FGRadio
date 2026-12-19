@@ -58,6 +58,15 @@ import kotlin.math.pow
 private const val QUEUE_MAX = 150
 private var queueIds: List<String> = emptyList()
 
+/** Progress of the background check of new stations (kept outside the screen so a screen rebuild doesn't lose it). */
+object VerifyState {
+    @Volatile var running = false
+    @Volatile var ok = 0
+    @Volatile var bad = 0
+    /** Set when a check ends: region, genre id, stations still waiting. Shown once by the screen. */
+    @Volatile var finished: Triple<String, String?, Int>? = null
+}
+
 class MainActivity : Activity() {
 
     private val ui = Handler(Looper.getMainLooper())
@@ -113,6 +122,9 @@ class MainActivity : Activity() {
     private lateinit var urlForm: LinearLayout
     private lateinit var addRow: LinearLayout
     private lateinit var msg: TextView
+    private lateinit var verifyBox: LinearLayout
+    private lateinit var verifyText: TextView
+    private lateinit var verifyBar: android.widget.ProgressBar
     private lateinit var listView: ListView
     private lateinit var search: EditText
     private lateinit var refreshBtn: TextView
@@ -309,6 +321,7 @@ class MainActivity : Activity() {
             ui.postDelayed(this, 500)
         }
         private fun tick() {
+            showVerify()
             val c = controller
             if (c != null) {
                 val uri = c.currentMediaItem?.localConfiguration?.uri
@@ -573,6 +586,70 @@ class MainActivity : Activity() {
     private var newIds: Set<String> = emptySet()
     private fun isNewStation(id: String): Boolean = lastRun > 0 && id in newIds
 
+    /**
+     * Checks waiting stations in the background and adds only the ones that really play audio, until
+     * [StationDb.PER_RUN] are added or none are left for this selection. Dead ones are dropped for 30 days.
+     * Playback comes first: low priority, 3 checks at a time, and it pauses while a station is starting or buffering.
+     * Progress lives in [VerifyState]; the screen's ticker shows it (so it keeps going if the screen is rebuilt).
+     */
+    private fun startVerify(code: String, g: Genre?, want: (Station) -> Boolean, rank: (Station) -> Int, startAt: Long) {
+        if (VerifyState.running) return
+        VerifyState.running = true; VerifyState.ok = 0; VerifyState.bad = 0; VerifyState.finished = null
+        val ctx = applicationContext
+        Thread {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+            val t0 = System.currentTimeMillis()
+            val pool = java.util.concurrent.Executors.newFixedThreadPool(3)
+            try {
+                while (VerifyState.ok < StationDb.PER_RUN) {
+                    var waited = 0 // music first: wait while a station is loading
+                    while (PlaybackService.loadingAudio && waited < 20_000) { Thread.sleep(300); waited += 300 }
+                    val batch = StationDb.takeCandidates(minOf(3, StationDb.PER_RUN - VerifyState.ok), rank, want)
+                    if (batch.isEmpty()) break
+                    val checks = batch.map { st -> pool.submit<StreamCheck.Result> { StreamCheck.check(st.url) } }
+                    for ((i, f) in checks.withIndex()) {
+                        val r = try { f.get() } catch (e: Exception) { StreamCheck.Result(false, "error", 0) }
+                        val st = batch[i]
+                        when {
+                            !r.ok -> { StationDb.reject(st); VerifyState.bad++; AppLog.i("check", "dead: ${st.title} (${r.why}, ${r.ms} ms) ${st.url}") }
+                            VerifyState.ok < StationDb.PER_RUN -> if (StationDb.add(listOf(st), startAt) > 0) VerifyState.ok++
+                            else -> StationDb.offer(listOf(st)) // fine, but the 50 are full: back to the waiting list
+                        }
+                    }
+                }
+            } catch (t: Throwable) { AppLog.e("check", "verify failed", t) }
+            pool.shutdownNow()
+            StationDb.save(ctx)
+            val left = StationDb.pendingCount(want)
+            AppLog.i("check", "region='$code' added=${VerifyState.ok} dead=${VerifyState.bad} waiting=$left in ${System.currentTimeMillis() - t0} ms")
+            VerifyState.finished = Triple(code, g?.id, left)
+            VerifyState.running = false
+        }.start()
+    }
+
+    /** Called by the ticker: shows the check's progress, and its result once when it ends. */
+    private fun showVerify() {
+        if (!::verifyBox.isInitialized) return
+        if (VerifyState.running) {
+            if (verifyBox.visibility != View.VISIBLE) verifyBox.visibility = View.VISIBLE
+            val o = VerifyState.ok; val b = VerifyState.bad
+            verifyBar.progress = o
+            verifyText.text = tr("🔎 Checking new stations… ✓ $o added · ✗ $b dead", "🔎 Verificando estaciones nuevas… ✓ $o agregadas · ✗ $b sin audio")
+            if (o - verifyShown >= 10) { verifyShown = o; showFromDb() } // the list grows as they are found
+            return
+        }
+        if (verifyBox.visibility == View.VISIBLE) verifyBox.visibility = View.GONE
+        val f = VerifyState.finished ?: return
+        VerifyState.finished = null; verifyShown = 0
+        showFromDb()
+        val inHere = StationDb.countFor(f.first, GENRES.firstOrNull { it.id == f.second })
+        val o = VerifyState.ok; val b = VerifyState.bad; val left = f.third
+        msg.visibility = View.VISIBLE
+        msg.text = tr("+$o new (checked) · ✗ $b dead skipped · $inHere saved here.", "+$o nuevas (verificadas) · ✗ $b sin audio descartadas · $inHere guardadas aquí.") +
+            if (left > 0) tr(" $left more waiting — tap ↻ for more.", " $left más en espera — toca ↻ para más.") else tr(" Tap ↻ again for more.", " Toca ↻ otra vez para más.")
+    }
+    private var verifyShown = 0
+
     /** Each run asks the directory for different slices (next page, random, genres) and ADDS only stations not seen before. */
     private fun loadStations() {
         val my = ++reqId
@@ -616,10 +693,9 @@ class MainActivity : Activity() {
                 (ql.isEmpty() || st.title.lowercase().contains(ql) || st.tags.lowercase().contains(ql)) }
             val srcOrder = Sources.all.sortedBy { if (it === VerifiedSource) 0 else 1 } // verified streams before IPRD
             val rank2 = { st: Station -> srcOrder.indexOfFirst { it.owns(st) }.let { if (it < 0) 0 else it + 1 } }
-            added += StationDb.takePending(StationDb.PER_RUN, startAt, rank2, want)
-            if (added > 0) reached = true
             waiting = StationDb.pendingCount(want)
-            AppLog.i("discover", "queued=$queued added=$added waiting=$waiting")
+            if (waiting > 0) reached = true
+            AppLog.i("discover", "queued=$queued waiting=$waiting (checked and added in the background, ${StationDb.PER_RUN} at most)")
             AppLog.i("discover", "run took ${System.currentTimeMillis() - startAt} ms (${reqs.size} directory requests, $late too slow, ${extras.size} extra sources)")
             if (reached) { added += StationDb.add(merged, startAt); StationDb.save(this); prefs.edit().putLong("lastRun", startAt).apply() }
             runOnUiThread {
@@ -627,6 +703,7 @@ class MainActivity : Activity() {
                 loading = false
                 if (reached) lastRun = startAt
                 showFromDb()
+                if (waiting > 0) { startVerify(code, gSel, want, rank2, startAt); return@runOnUiThread }
                 val inCountry = StationDb.countFor(code, gSel)
                 AppLog.i("discover", "region='$code' genre=${gSel?.id} q='$q' reached=$reached added=$added here=$inCountry total=${StationDb.size()}")
                 if (!reached) {
@@ -893,6 +970,16 @@ class MainActivity : Activity() {
 
         msg = tv("", 13f, th.mut).apply { gravity = Gravity.CENTER; setPadding(dp(10), dp(14), dp(10), dp(14)); visibility = View.GONE }
         pane.addView(msg)
+        // small progress while new stations are being checked (in the background)
+        verifyBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE; setPadding(dp(12), dp(4), dp(12), dp(8)) }
+        verifyText = tv("", 12f, th.mut)
+        verifyBar = android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = StationDb.PER_RUN; progressTintList = android.content.res.ColorStateList.valueOf(th.led)
+        }
+        verifyBox.addView(verifyText)
+        verifyBox.addView(verifyBar, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(6), 0f, 0, 4, 0, 0))
+        pane.addView(verifyBox)
+        if (VerifyState.running) verifyBox.visibility = View.VISIBLE
 
         eqPane = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE; setPadding(dp(4), dp(4), dp(4), dp(4)) }
         pane.addView(eqPane, lp(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))

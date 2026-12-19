@@ -20,6 +20,10 @@ object StationDb {
 
     private fun file(c: Context) = File(c.filesDir, "found_stations.json")
     private fun pendingFile(c: Context) = File(c.filesDir, "pending_stations.json")
+    /** Stream links that failed the check: not offered again for 30 days (link -> when). */
+    private val rejected = HashMap<String, Long>()
+    private const val REJECT_MS = 30L * 24 * 60 * 60 * 1000
+    private fun rejectedFile(c: Context) = File(c.filesDir, "rejected_streams.json")
     private fun normUrl(u: String) = u.lowercase().removePrefix("https://").removePrefix("http://").trimEnd('/')
 
     @Synchronized fun load(c: Context) {
@@ -39,12 +43,18 @@ object StationDb {
             val f = pendingFile(c)
             if (f.exists()) { val arr = JSONArray(f.readText()); for (i in 0 until arr.length()) Station.from(arr.getJSONObject(i)).let { if (it.id.isNotEmpty()) pending[it.id] = it } }
         } catch (e: Exception) { }
+        try {
+            val f = rejectedFile(c); val now = System.currentTimeMillis()
+            if (f.exists()) { val o = JSONObject(f.readText()); for (k in o.keys()) o.optLong(k).let { if (now - it < REJECT_MS) rejected[k] = it } }
+        } catch (e: Exception) { }
     }
 
     /** Copies the list under the lock, then writes it without holding the lock (the screen reads the list meanwhile). */
     fun save(c: Context) {
         val snapshot = synchronized(this) { map.values.toList() }
         val waiting = synchronized(this) { pending.values.toList() }
+        val dead = synchronized(this) { HashMap(rejected) }
+        try { val o = JSONObject(); for ((k, v) in dead) o.put(k, v); File(c.filesDir, "rejected_streams.tmp").apply { writeText(o.toString()); renameTo(rejectedFile(c)) } } catch (e: Exception) { }
         try {
             val pa = JSONArray(); for (st in waiting) pa.put(st.toJson())
             File(c.filesDir, "pending_stations.tmp").apply { writeText(pa.toString()); renameTo(pendingFile(c)) }
@@ -83,7 +93,8 @@ object StationDb {
         for (s in list) {
             if (s.id.isEmpty()) continue
             if (map.containsKey(s.id)) { known.add(s); continue }
-            if (normUrl(s.url) in urls || pending.containsKey(s.id)) continue
+            val nu = normUrl(s.url)
+            if (nu in urls || pending.containsKey(s.id) || rejected.containsKey(nu)) continue
             pending[s.id] = s; n++
         }
         if (known.isNotEmpty()) add(known, 0)
@@ -101,6 +112,20 @@ object StationDb {
         }
         return n
     }
+
+    /** Takes up to [n] waiting stations to be checked (best first); ones already saved under another source are dropped. */
+    @Synchronized fun takeCandidates(n: Int, rank: (Station) -> Int, want: (Station) -> Boolean): List<Station> {
+        val out = ArrayList<Station>()
+        for (st in pending.values.filter(want).sortedWith(compareBy<Station>({ rank(it) }, { -it.pop }))) {
+            if (out.size >= n) break
+            pending.remove(st.id)
+            if (normUrl(st.url) !in urls) out.add(st)
+        }
+        return out
+    }
+
+    /** A stream that failed the check: forgotten, and not offered again for 30 days. */
+    @Synchronized fun reject(st: Station) { rejected[normUrl(st.url)] = System.currentTimeMillis() }
 
     @Synchronized fun pendingCount(want: (Station) -> Boolean) = pending.values.count(want)
 
