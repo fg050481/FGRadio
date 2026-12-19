@@ -32,10 +32,12 @@ object StationDb {
         } catch (e: Exception) { }
     }
 
-    @Synchronized fun save(c: Context) {
+    /** Copies the list under the lock, then writes it without holding the lock (the screen reads the list meanwhile). */
+    fun save(c: Context) {
+        val snapshot = synchronized(this) { map.values.toList() }
         try {
             val arr = JSONArray()
-            for (f in map.values) arr.put(f.s.toJson().put("at", f.at))
+            for (f in snapshot) arr.put(f.s.toJson().put("at", f.at))
             val tmp = File(c.filesDir, "found_stations.tmp"); tmp.writeText(arr.toString())
             tmp.renameTo(file(c))
         } catch (e: Exception) { }

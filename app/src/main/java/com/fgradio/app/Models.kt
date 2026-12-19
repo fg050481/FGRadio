@@ -169,13 +169,16 @@ val REGION_IDS: Map<String, Set<String>> = mapOf("AR:Mendoza" to setOf(
     "eccafccb-21f5-4a04-8417-ef3a61d42c34",
     "4997c836-d83e-4737-b7a9-32bf89a145a5",
     "b23d1c81-da2b-45b3-a1d8-0d3b2b6f7104"))
+/** Normalized place names per region, worked out once (they were rebuilt for every station on every check). */
+private val normPlacesCache = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
+
 fun matchesRegion(s: Station, key: String): Boolean {
     if (key.isEmpty()) return true
     if (s.cc != ccOf(key)) return false
     val st = stateOf(key)
     if (st.isEmpty()) return true
     if (REGION_IDS[key]?.contains(s.id) == true) return true
-    val places = placesOf(key).map { normPlace(it) }
+    val places = normPlacesCache.getOrPut(key) { placesOf(key).map { normPlace(it) } }
     val state = normPlace(s.state)
     // A station whose state names another province/state isn't counted, even if a place word appears in its name.
     if (state.isNotBlank()) return places.any { state.contains(it) } || state == REGION_ABBR[key]

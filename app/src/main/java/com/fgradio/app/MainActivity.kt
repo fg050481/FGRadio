@@ -506,7 +506,10 @@ class MainActivity : Activity() {
 
     /** Shows what is already known (saved) for the chosen country / search text: newest finds first. */
     private fun showFromDb() {
+        val t = android.os.SystemClock.elapsedRealtime()
         try { showFromDbInner() } catch (t: Throwable) { AppLog.e("ui", "showFromDb failed (cc='$cc' genre=${genre?.id} q='${search.text}')", t) }
+        val ms = android.os.SystemClock.elapsedRealtime() - t
+        if (ms > 100) AppLog.w("ui", "list refresh took $ms ms (${StationDb.size()} saved, ${radio.size} shown)") // the screen and the player wait meanwhile
     }
 
     private fun showFromDbInner() {
@@ -516,9 +519,12 @@ class MainActivity : Activity() {
         }
         // Most popular music stations first, then news / talk / sports / religious, each group by popularity. Nothing is left out.
         // stations that gave no audio twice in a row (see PlaybackService) go to the end until they play again
-        val dead = list.associate { it.s.id to (prefs.getInt("dead_${it.s.id}", 0) >= 2) }
-        val sorted = list.sortedWith(compareBy<StationDb.Found>({ dead[it.s.id] }, { spokenTier(it.s) }, { -it.s.pop }, { it.s.title.lowercase() }))
+        // sort keys are worked out once per station (not on every comparison)
+        class K(val f: StationDb.Found, val dead: Boolean, val tier: Int, val title: String)
+        val keyed = list.map { K(it, prefs.getInt("dead_${it.s.id}", 0) >= 2, spokenTier(it.s), it.s.title.lowercase()) }
+        val sorted = keyed.sortedWith(compareBy<K>({ it.dead }, { it.tier }, { -it.f.s.pop }, { it.title })).map { it.f }
         radio = sorted.map { it.s }.toMutableList()
+        newIds = if (lastRun > 0) list.filter { it.at >= lastRun }.mapTo(HashSet()) { it.s.id } else emptySet()
         updateFilterBar()
         if (!loading) {
             msg.visibility = if (radio.isEmpty() && tab == 0) View.VISIBLE else View.GONE
@@ -563,7 +569,9 @@ class MainActivity : Activity() {
         }.start()
     }
 
-    private fun isNewStation(id: String): Boolean = lastRun > 0 && StationDb.all().any { it.s.id == id && it.at >= lastRun }
+    /** Ids found in the last run (filled by showFromDb), so each list row is a quick lookup, not a scan of every saved station. */
+    private var newIds: Set<String> = emptySet()
+    private fun isNewStation(id: String): Boolean = lastRun > 0 && id in newIds
 
     /** Each run asks the directory for different slices (next page, random, genres) and ADDS only stations not seen before. */
     private fun loadStations() {
@@ -1362,8 +1370,10 @@ class MainActivity : Activity() {
                     val gf = gs.count { lastRun > 0 && it.at >= lastRun }
                     out.add(Row(1, gk, g, gs.size, gf))
                     if (gk !in expanded) continue
-                    val sorted = gs.sortedByDescending { it.at }.map { it.s }
-                    sorted.forEachIndexed { i, s -> out.add(Row(2, "s:${s.id}", s.title, 0, if (lastRun > 0 && StationDb.all().any { it.s.id == s.id && it.at >= lastRun }) 1 else 0, s, sorted, i)) }
+                    // (each row used to re-scan every saved station: millions of steps once IPRD added thousands)
+                    val byAt = gs.sortedByDescending { it.at }
+                    val sorted = byAt.map { it.s }
+                    byAt.forEachIndexed { i, f -> out.add(Row(2, "s:${f.s.id}", f.s.title, 0, if (lastRun > 0 && f.at >= lastRun) 1 else 0, f.s, sorted, i)) }
                 }
             }
             rows = out
