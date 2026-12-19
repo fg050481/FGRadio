@@ -103,6 +103,7 @@ class MainActivity : Activity() {
     private lateinit var chipsScroll: HorizontalScrollView
     private lateinit var chipsRow: LinearLayout
     private lateinit var genreScroll: HorizontalScrollView
+    private lateinit var filterBar: TextView
     private lateinit var genreRow: LinearLayout
     private lateinit var urlForm: LinearLayout
     private lateinit var addRow: LinearLayout
@@ -496,11 +497,26 @@ class MainActivity : Activity() {
         // Most popular music stations first, then news / talk / sports / religious, each group by popularity. Nothing is left out.
         val sorted = list.sortedWith(compareBy<StationDb.Found>({ spokenTier(it.s) }, { -it.s.pop }, { it.s.title.lowercase() }))
         radio = sorted.map { it.s }.toMutableList()
+        updateFilterBar()
         if (!loading) {
             msg.visibility = if (radio.isEmpty() && tab == 0) View.VISIBLE else View.GONE
             if (radio.isEmpty()) msg.text = tr("Nothing saved yet for this selection — tap ↻ to discover stations.", "Aún no hay nada guardado aquí — toca ↻ para descubrir estaciones.")
         }
         adapter.notifyDataSetChanged(); treeAdapter.rebuild()
+    }
+
+    private fun updateFilterBar() {
+        if (!::filterBar.isInitialized) return
+        val g = genre
+        if (g == null || tab != 0) { filterBar.visibility = View.GONE; return }
+        val shown = StationDb.countFor(cc, g); val all = StationDb.countFor(cc, null)
+        filterBar.text = tr("🎛 Only ${g.en}: $shown of $all stations here · ✕ show all genres", "🎛 Solo ${g.es}: $shown de $all estaciones aquí · ✕ ver todos los géneros")
+        filterBar.visibility = View.VISIBLE
+    }
+
+    /** Keeps the selected chip in view, so a filter is never active off-screen. */
+    private fun scrollToChip(sv: HorizontalScrollView, row: LinearLayout, index: Int) {
+        sv.post { row.getChildAt(index)?.let { sv.smoothScrollTo((it.left - dp(24)).coerceAtLeast(0), 0) } }
     }
 
     /** "Well known right now": clicks in the last 24 h (+ a bonus for a rising trend), all-time votes only break ties. */
@@ -664,7 +680,9 @@ class MainActivity : Activity() {
 
         // header
         val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        header.addView(tv("FGRADIO", 14f, th.led, true).apply { letterSpacing = 0.2f }, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f, 4))
+        header.addView(tv("FGRADIO", 14f, th.led, true).apply { letterSpacing = 0.2f }, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 4))
+        val ver = try { "v" + packageManager.getPackageInfo(packageName, 0).versionName } catch (e: Exception) { "" }
+        header.addView(tv(ver, 9f, th.mut).apply { alpha = 0.7f }, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f, 6))
         clock = tv("", 14f, th.txt, true).apply { typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD); text = clockFmt.format(Date()) }
         header.addView(clock, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 0, 4))
         // small, unobtrusive language switch (shows the language you can switch TO)
@@ -786,6 +804,14 @@ class MainActivity : Activity() {
         genreRow = LinearLayout(this)
         genreScroll.addView(genreRow)
         pane.addView(genreScroll, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 0, 0, 4))
+        // shows when a genre filter is hiding stations (its chip may be scrolled out of sight); one tap clears it
+        filterBar = tv("", 12f, th.led).apply {
+            background = bg(th.lcd, 10, th.led); setPadding(dp(12), dp(7), dp(12), dp(7)); visibility = View.GONE; isClickable = true
+            setOnClickListener {
+                genre = null; prefs.edit().putString("genre", "").apply(); buildGenres(); showFromDb(); autoFetch()
+            }
+        }
+        pane.addView(filterBar, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 0, 0, 4))
         buildChips(); buildGenres()
 
         urlForm = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -1044,6 +1070,7 @@ class MainActivity : Activity() {
     private fun buildGenres() {
         genreRow.removeAllViews()
         val all = listOf<Genre?>(null) + GENRES
+        scrollToChip(genreScroll, genreRow, all.indexOfFirst { it?.id == genre?.id }.coerceAtLeast(0))
         for (g in all) {
             val on = g?.id == genre?.id
             val label = if (g == null) tr("🎵 All genres", "🎵 Todos los géneros") else (if (es) g.es else g.en)
@@ -1062,6 +1089,7 @@ class MainActivity : Activity() {
 
     private fun buildChips() {
         chipsRow.removeAllViews()
+        scrollToChip(chipsScroll, chipsRow, QUICK.indexOfFirst { it.first == cc }.coerceAtLeast(0))
         for ((code, name) in QUICK) {
             val on = code == cc
             chipsRow.addView(tv(name, 12f, if (on) Color.WHITE else th.txt).apply {
@@ -1086,6 +1114,7 @@ class MainActivity : Activity() {
         searchRow.visibility = if (i == 0) View.VISIBLE else View.GONE
         chipsScroll.visibility = if (i == 0) View.VISIBLE else View.GONE
         genreScroll.visibility = if (i == 0) View.VISIBLE else View.GONE
+        updateFilterBar()
         urlForm.visibility = if (i == 3) View.VISIBLE else View.GONE
         addRow.visibility = if (i == 2) View.VISIBLE else View.GONE
         listView.visibility = if (i >= 4) View.GONE else View.VISIBLE
