@@ -294,9 +294,19 @@ class MainActivity : Activity() {
         val item = c.currentMediaItem
         val station = item?.mediaMetadata?.title?.toString() ?: ""
         val now = c.mediaMetadata.title?.toString() ?: ""
-        val songText = if (now.isNotEmpty() && now != station) now else ""
-        val stationText = if (station.isEmpty()) tr("FGRADIO — search a station or open your MP3s", "FGRADIO — busca una estación o abre tus MP3") else station
+        val uri = item?.localConfiguration?.uri
+        val local = uri != null && uri.scheme != "http" && uri.scheme != "https"
+        // songs from the phone: "Artist – Title" + "Album (year) · genre · MP3 · 128 kbps · 44 kHz · stereo" + cover art (read from the file)
+        val info = if (local) songInfoFor(uri.toString()) else null
+        val songText = if (info != null) info.line() else if (now.isNotEmpty() && now != station) now else ""
+        val stationText = if (station.isEmpty()) tr("FGRADIO — search a station or open your MP3s", "FGRADIO — busca una estación o abre tus MP3")
+            else if (info != null && info.artist.isNotEmpty()) "${info.artist} – ${info.title.ifEmpty { station }}" else station
+        val art = info?.art
+        for (v in vizViews) if (v.art !== art) v.art = art
         if (marq.text.toString() != stationText) marq.text = stationText
+        // the song details line is long: smaller text for it (the skin's own size for radio "now playing")
+        if (songSizePx == 0f) songSizePx = song.textSize
+        song.setTextSize(TypedValue.COMPLEX_UNIT_PX, if (info != null) minOf(songSizePx, dp(12).toFloat()) else songSizePx)
         song.text = songText
         song.visibility = if (songText.isEmpty()) View.GONE else View.VISIBLE
         carSong?.text = if (songText.isNotEmpty()) songText else if (station.isNotEmpty()) station else "FGRADIO"
@@ -310,6 +320,20 @@ class MainActivity : Activity() {
             } + (if (item != null && c.mediaItemCount > 1) "  ·  " + (if (item.localConfiguration?.uri?.scheme?.startsWith("http") == false) "♪ " else "") + position(c) else "")
         )
         adapter.notifyDataSetChanged()
+    }
+
+    private var songSizePx = 0f
+    private var infoUrl = ""
+    private var infoNow: SongInfo? = null
+    /** Song details for the display: read once per song in the background, then the display refreshes. */
+    private fun songInfoFor(url: String): SongInfo? {
+        if (url == infoUrl) return infoNow
+        infoUrl = url; infoNow = null
+        Thread {
+            val i = Tracks.songInfo(this, url)
+            runOnUiThread { if (infoUrl == url && !isDestroyed) { infoNow = i; if (i != null) AppLog.i("playlist", "now: ${i.artist} – ${i.title} · ${i.line()} · cover=${i.art != null}"); refreshPlayerUi() } }
+        }.start()
+        return null
     }
 
     /** "4/416": the position in the whole list that was started, even though the player only holds part of it. */

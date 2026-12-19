@@ -80,6 +80,25 @@ class VisualizerView(ctx: Context) : View(ctx) {
 
     private fun v(i: Int, n: Int) = vals[i * 64 / n].coerceIn(0f, 1f)
 
+    /** Cover picture of the song playing (from the file): a faint full background + a small sharp copy in the corner. */
+    var art: android.graphics.Bitmap? = null
+        set(v) { field = v; invalidate() }
+    private val artPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val artClip = Path()
+    private fun drawArt(c: Canvas, w: Float, h: Float) {
+        val b = art ?: return
+        if (w <= 0f || h <= 0f) return
+        val k = maxOf(w / b.width, h / b.height)
+        val cw = w / k; val ch = h / k
+        val src = android.graphics.Rect(((b.width - cw) / 2).toInt(), ((b.height - ch) / 2).toInt(), ((b.width + cw) / 2).toInt(), ((b.height + ch) / 2).toInt())
+        artPaint.alpha = 70
+        c.drawBitmap(b, src, android.graphics.RectF(0f, 0f, w, h), artPaint)
+        val s = h * 0.86f; val m = h * 0.07f
+        val dst = android.graphics.RectF(w - s - m, m, w - m, m + s)
+        artClip.reset(); artClip.addRoundRect(dst, s * 0.08f, s * 0.08f, Path.Direction.CW)
+        c.save(); c.clipPath(artClip); artPaint.alpha = 235; c.drawBitmap(b, null, dst, artPaint); c.restore()
+    }
+
     override fun onDraw(canvas: Canvas) {
         val w = width.toFloat()
         val h = height.toFloat()
@@ -87,6 +106,7 @@ class VisualizerView(ctx: Context) : View(ctx) {
         frame++
         p.shader = null
         p.style = Paint.Style.FILL
+        drawArt(canvas, w, h)
         when (mode) {
             0 -> { // bars + peak caps
                 val n = 32; val bw = w / n
