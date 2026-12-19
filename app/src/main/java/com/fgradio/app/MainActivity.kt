@@ -685,11 +685,17 @@ class MainActivity : Activity() {
         header.addView(tv(ver, 9f, th.mut).apply { alpha = 0.7f }, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f, 6))
         clock = tv("", 14f, th.txt, true).apply { typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD); text = clockFmt.format(Date()) }
         header.addView(clock, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 0, 4))
-        // small, unobtrusive language switch (shows the language you can switch TO)
-        header.addView(tv(if (es) "EN" else "ES", 11f, th.mut, true).apply {
-            setPadding(dp(8), dp(6), dp(8), dp(6)); isClickable = true
-            setOnClickListener { prefs.edit().putString("lang", if (es) "en" else "es").apply(); recreate() }
-        })
+        // language switch: EN | ES, the current language is highlighted; tap the other one to change
+        val langBox = LinearLayout(this).apply { background = bg(th.lcd, 8, th.edge); setPadding(dp(2), dp(2), dp(2), dp(2)) }
+        for ((code, label) in listOf("en" to "EN", "es" to "ES")) {
+            val on = (code == "es") == es
+            langBox.addView(tv(label, 11f, if (on) Color.WHITE else th.mut, true).apply {
+                setPadding(dp(7), dp(4), dp(7), dp(4)); isClickable = true
+                if (on) background = bg(th.led2, 6, th.led)
+                setOnClickListener { if (!on) { prefs.edit().putString("lang", code).apply(); recreate() } }
+            })
+        }
+        header.addView(langBox, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 0, 6))
         header.addView(button("🚗 AUTO", 10f) { openCar() }, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 0, 6))
         header.addView(button("🎨", 12f) { skinDialog() }, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         headerBar = header
