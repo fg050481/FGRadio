@@ -121,6 +121,12 @@ class MainActivity : Activity() {
     private lateinit var genreRow: LinearLayout
     private lateinit var urlForm: LinearLayout
     private lateinit var addRow: LinearLayout
+    private lateinit var plHeader: LinearLayout
+    private lateinit var plInfo: TextView
+    private lateinit var plResume: TextView
+    private lateinit var shuffleBtn: TextView
+    private lateinit var repeatBtn: TextView
+    private var baseStatus = ""
     private lateinit var msg: TextView
     private lateinit var verifyBox: LinearLayout
     private lateinit var verifyText: TextView
@@ -273,7 +279,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun setStatus(s: String) { stateTv.text = s }
+    private fun setStatus(s: String) { baseStatus = s; stateTv.text = s }
 
     private fun refreshPlayerUi() {
         if (isDestroyed) return
@@ -301,7 +307,7 @@ class MainActivity : Activity() {
                 Player.STATE_BUFFERING -> if (c.playWhenReady) tr("LOADING…", "CARGANDO…") else tr("PAUSED", "PAUSA")
                 Player.STATE_READY -> if (c.playWhenReady) tr("● PLAYING", "● REPRODUCIENDO") else tr("PAUSED", "PAUSA")
                 else -> if (item == null) tr("STOPPED", "DETENIDO") else if (c.playWhenReady) tr("RECONNECTING…", "RECONECTANDO…") else tr("STOPPED", "DETENIDO")
-            } + (if (item != null && c.mediaItemCount > 1) "  ·  " + position(c) else "")
+            } + (if (item != null && c.mediaItemCount > 1) "  ·  " + (if (item.localConfiguration?.uri?.scheme?.startsWith("http") == false) "♪ " else "") + position(c) else "")
         )
         adapter.notifyDataSetChanged()
     }
@@ -333,6 +339,12 @@ class MainActivity : Activity() {
                 else if (streaming && (dur == C.TIME_UNSET || c.isCurrentMediaItemLive)) time.text = "LIVE"
                 else time.text = fmt(c.currentPosition)
                 val seekable = !streaming && dur != C.TIME_UNSET && dur > 0
+                if (seekable && uri != null) {
+                    // songs: time left next to "♪ 3/24"
+                    stateTv.text = baseStatus + "  ·  -" + Tracks.dur((dur - c.currentPosition).coerceAtLeast(0) + 999)
+                    if (++tickN % 10 == 0 && c.isPlaying) rememberSong()
+                    if (tab == 2) updatePlHeader()
+                }
                 seek.visibility = if (seekable) View.VISIBLE else View.GONE
                 if (seekable && !seeking) seek.progress = (c.currentPosition * 1000 / dur).toInt()
                 cassette?.progress = if (seekable) (c.currentPosition.toFloat() / dur).coerceIn(0f, 1f) else 0.5f
@@ -344,6 +356,7 @@ class MainActivity : Activity() {
         }
     }
     private var seeking = false
+    private var tickN = 0
 
     // ------------------------------------------------------------------ visualizer (real FFT)
     private fun ensureViz() {
@@ -412,7 +425,18 @@ class MainActivity : Activity() {
             }.start()
             return
         }
-        startItems(c, list, index, emptyMap())
+        // the playlist carries on from the same spot of the last song that was playing
+        val resume = if (s0 != null && s0.local && s0.id == prefs.getString("plLast", "")) prefs.getLong("plPos", 0L).takeIf { it > 3000 } ?: C.TIME_UNSET else C.TIME_UNSET
+        startItems(c, list, index, emptyMap(), resume)
+    }
+
+    /** If a song is playing, remember which and where (so the playlist can carry on from there later). */
+    private fun rememberSong() {
+        val c = controller ?: return
+        val item = c.currentMediaItem ?: return
+        val uri = item.localConfiguration?.uri ?: return
+        if (uri.scheme == "http" || uri.scheme == "https") return
+        prefs.edit().putString("plLast", item.mediaId).putLong("plPos", c.currentPosition).apply()
     }
 
     private fun freshUrl(s: Station): String? {
@@ -420,7 +444,7 @@ class MainActivity : Activity() {
         return try { JSONObject(b).optString("url").takeIf { it.startsWith("http") }.also { AppLog.i("player", "fresh url for ${s.title}: ${it?.take(60)}") } } catch (e: Exception) { AppLog.w("player", "fresh url failed: $e"); null }
     }
 
-    private fun startItems(c: MediaController, full: List<Station>, fullIndex: Int, override: Map<String, String>) {
+    private fun startItems(c: MediaController, full: List<Station>, fullIndex: Int, override: Map<String, String>, startPos: Long = C.TIME_UNSET) {
         // The player gets at most QUEUE_MAX stations around the chosen one (in list order, wrapping around). A whole region
         // (400+ in Ontario) was sent to the car, the notification and the session on every change and made the app crash.
         val list: List<Station>; val index: Int
@@ -437,13 +461,18 @@ class MainActivity : Activity() {
                 .setMediaMetadata(
                     MediaMetadata.Builder()
                         .setTitle(s.title)
-                        .setArtist(if (s.country.isNotEmpty()) s.country else if (s.local) "MP3" else "Stream")
+                        .setArtist(if (s.local) s.artist.ifEmpty { "MP3" } else if (s.country.isNotEmpty()) s.country else "Stream")
                         .build()
                 )
                 .build()
         }
         playingTab = tab
-        c.setMediaItems(items, index, C.TIME_UNSET)
+        rememberSong() // leaving a song (for the radio or another song): keep where it was
+        val songs = full.getOrNull(fullIndex)?.local == true
+        // shuffle / repeat belong to the playlist; radio always goes straight through its list
+        c.shuffleModeEnabled = songs && prefs.getBoolean("plShuffle", false)
+        c.repeatMode = if (songs) prefs.getInt("plRepeat", Player.REPEAT_MODE_OFF) else Player.REPEAT_MODE_OFF
+        c.setMediaItems(items, index, startPos)
         c.prepare()
         c.play()
     }
@@ -785,10 +814,11 @@ class MainActivity : Activity() {
                     if (ix >= 0 && cur.moveToFirst()) name = cur.getString(ix)
                 }
             } catch (e: Exception) { }
-            if (files.none { it.url == u.toString() }) files.add(Station("f" + u.toString().hashCode(), name.substringBeforeLast('.'), u.toString(), local = true))
+            if (files.none { it.url == u.toString() }) files.add(Station("f" + u.toString().hashCode(), name.substringBeforeLast('.'), u.toString(), local = true, pop = nextSeq()))
         }
         save("files", files)
         selectTab(2)
+        readTags()
     }
 
     // ------------------------------------------------------------------ UI
@@ -986,10 +1016,25 @@ class MainActivity : Activity() {
         urlForm.addView(urow)
         pane.addView(urlForm)
 
+        // playlist header: "▤ PLAYLIST · 24 songs · 1:32:40" + carry on where it was
+        plHeader = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE; setPadding(dp(6), dp(2), dp(6), dp(6)) }
+        plInfo = tv("", 13f, th.led, true).apply { typeface = Typeface.MONOSPACE; isSingleLine = true; ellipsize = TextUtils.TruncateAt.END }
+        plHeader.addView(plInfo)
+        plResume = tv("", 12f, th.txt).apply {
+            background = bg(th.lcd, 10, th.edge); setPadding(dp(10), dp(6), dp(10), dp(6)); visibility = View.GONE; isSingleLine = true; ellipsize = TextUtils.TruncateAt.END
+            setOnClickListener { val i = files.indexOfFirst { it.id == prefs.getString("plLast", "") }; if (i >= 0) playList(files, i) }
+        }
+        plHeader.addView(plResume, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 6))
+        pane.addView(plHeader)
+        // playlist bottom bar
         addRow = LinearLayout(this)
-        addRow.addView(button("+ MP3", 12f) { pickFiles() }, lp(0, dp(42), 1f, 0, 0, 3))
-        addRow.addView(button(tr("CLEAR", "VACIAR"), 12f) { files.clear(); save("files", files); adapter.notifyDataSetChanged() }, lp(0, dp(42), 1f, 3))
-        pane.addView(addRow)
+        addRow.addView(button(tr("＋ ADD", "＋ AGREGAR"), 12f) { pickFiles() }, lp(0, dp(42), 1.4f, 0, 4, 3))
+        addRow.addView(button(tr("－ DEL", "－ QUITAR"), 12f) { delDialog() }, lp(0, dp(42), 1.4f, 3, 4, 3))
+        shuffleBtn = button("🔀", 16f) { toggleShuffle() }
+        addRow.addView(shuffleBtn, lp(0, dp(42), 1f, 3, 4, 3))
+        repeatBtn = button("🔁", 16f) { cycleRepeat() }
+        addRow.addView(repeatBtn, lp(0, dp(42), 1f, 3, 4, 3))
+        addRow.addView(button("⋮", 18f) { plMenu() }, lp(0, dp(42), 0.8f, 3, 4))
 
         msg = tv("", 13f, th.mut).apply { gravity = Gravity.CENTER; setPadding(dp(10), dp(14), dp(10), dp(14)); visibility = View.GONE }
         pane.addView(msg)
@@ -1022,6 +1067,8 @@ class MainActivity : Activity() {
             setOnItemClickListener { _, _, pos, _ -> playList(shown(), pos) }
         }
         pane.addView(listView, lp(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        pane.addView(addRow)
+        listView.setOnItemLongClickListener { _, _, pos, _ -> if (tab == 2) { songMenu(pos); true } else false }
         listPane = pane
 
         arrange(resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE)
@@ -1352,6 +1399,163 @@ class MainActivity : Activity() {
         }
     }
 
+    // ------------------------------------------------------------------ playlist (MP3 tab)
+    private fun nextSeq(): Int { val n = prefs.getInt("plSeq", 0) + 1; prefs.edit().putInt("plSeq", n).apply(); return n }
+
+    /** One playlist row: "  3. Title – Artist        3:34", the playing song highlighted with ▶. */
+    private fun songRow(pos: Int, s: Station): View {
+        val current = controller?.currentMediaItem?.mediaId == s.id
+        val row = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL; setPadding(dp(8), dp(8), dp(8), dp(8))
+            background = bg(if (current) Color.argb(48, Color.red(th.led), Color.green(th.led), Color.blue(th.led)) else Color.TRANSPARENT, 6, if (current) th.led2 else Color.TRANSPARENT)
+        }
+        row.addView(tv(if (current) "▶" else "${pos + 1}.", 13f, if (current) th.led else th.mut, true).apply { typeface = Typeface.MONOSPACE; minWidth = dp(34) })
+        val name = if (s.artist.isNotEmpty()) "${s.title} – ${s.artist}" else s.title
+        row.addView(tv(name, 14f, if (current) th.led else th.txt, current).apply {
+            isSingleLine = true
+            if (current) { ellipsize = TextUtils.TruncateAt.MARQUEE; marqueeRepeatLimit = -1; isSelected = true } else ellipsize = TextUtils.TruncateAt.END
+        }, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f, 0, 0, 8))
+        row.addView(tv(Tracks.dur(s.durMs), 13f, if (current) th.led else th.mut).apply { typeface = Typeface.MONOSPACE })
+        return row
+    }
+
+    private fun updatePlHeader() {
+        if (!::plInfo.isInitialized) return
+        val total = files.sumOf { it.durMs.coerceAtLeast(0) }
+        val n = files.size
+        plInfo.text = "▤ " + tr("PLAYLIST", "LISTA") + " · $n " + tr(if (n == 1) "song" else "songs", if (n == 1) "canción" else "canciones") + (if (total > 0) " · " + Tracks.dur(total) else "")
+        val last = files.firstOrNull { it.id == prefs.getString("plLast", "") }
+        val playingSong = controller?.currentMediaItem?.localConfiguration?.uri?.scheme?.startsWith("http") == false && controller?.isPlaying == true
+        if (last != null && !playingSong && prefs.getLong("plPos", 0) > 3000) {
+            plResume.text = "▶ " + tr("Continue: ", "Continuar: ") + last.title + " · " + Tracks.dur(prefs.getLong("plPos", 0))
+            plResume.visibility = View.VISIBLE
+        } else plResume.visibility = View.GONE
+    }
+
+    private var tagsRunning = false
+    /** Reads title / artist / length of the songs that don't have them yet (in the background). */
+    private fun readTags() {
+        if (tagsRunning || files.none { it.durMs == 0L }) return
+        tagsRunning = true
+        val todo = files.filter { it.durMs == 0L }
+        Thread {
+            val done = todo.map { Tracks.withTags(this, it) }.associateBy { it.id }
+            runOnUiThread {
+                tagsRunning = false
+                if (isDestroyed) return@runOnUiThread
+                files = files.map { done[it.id] ?: it }.toMutableList(); save("files", files)
+                AppLog.i("playlist", "read tags of ${done.size} songs")
+                if (tab == 2) { adapter.notifyDataSetChanged(); updatePlHeader() }
+            }
+        }.start()
+    }
+
+    private fun songsActive() = controller?.currentMediaItem?.localConfiguration?.uri?.scheme?.startsWith("http") == false
+
+    private fun toggleShuffle() {
+        val on = !prefs.getBoolean("plShuffle", false)
+        prefs.edit().putBoolean("plShuffle", on).apply()
+        if (songsActive()) controller?.shuffleModeEnabled = on
+        styleModes()
+        Toast.makeText(this, if (on) tr("Shuffle on", "Aleatorio activado") else tr("Shuffle off", "Aleatorio desactivado"), Toast.LENGTH_SHORT).show()
+    }
+
+    private fun cycleRepeat() {
+        val m = when (prefs.getInt("plRepeat", Player.REPEAT_MODE_OFF)) { Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL; Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE; else -> Player.REPEAT_MODE_OFF }
+        prefs.edit().putInt("plRepeat", m).apply()
+        if (songsActive()) controller?.repeatMode = m
+        styleModes()
+        Toast.makeText(this, when (m) { Player.REPEAT_MODE_ALL -> tr("Repeat the whole list", "Repetir toda la lista"); Player.REPEAT_MODE_ONE -> tr("Repeat this song", "Repetir esta canción"); else -> tr("Repeat off", "Sin repetir") }, Toast.LENGTH_SHORT).show()
+    }
+
+    /** Shuffle / repeat buttons lit when on. */
+    private fun styleModes() {
+        val sh = prefs.getBoolean("plShuffle", false)
+        val rp = prefs.getInt("plRepeat", Player.REPEAT_MODE_OFF)
+        shuffleBtn.setTextColor(if (sh) th.led else th.mut); shuffleBtn.alpha = if (sh) 1f else 0.55f
+        repeatBtn.text = if (rp == Player.REPEAT_MODE_ONE) "🔂" else "🔁"
+        repeatBtn.setTextColor(if (rp != Player.REPEAT_MODE_OFF) th.led else th.mut); repeatBtn.alpha = if (rp != Player.REPEAT_MODE_OFF) 1f else 0.55f
+    }
+
+    private fun plChanged() { save("files", files); adapter.notifyDataSetChanged(); updatePlHeader(); if (files.isEmpty()) selectTab(2) }
+
+    private fun songMenu(pos: Int) {
+        val s = files.getOrNull(pos) ?: return
+        val items = arrayOf(tr("▶ Play", "▶ Reproducir"), tr("⏭ Play next", "⏭ Reproducir a continuación"), tr("⬆ Move up", "⬆ Subir"), tr("⬇ Move down", "⬇ Bajar"),
+            tr("ℹ Song info", "ℹ Información"), tr("✕ Remove from the list", "✕ Quitar de la lista"))
+        android.app.AlertDialog.Builder(this).setTitle(s.title).setItems(items) { _, w ->
+            when (w) {
+                0 -> playList(files, pos)
+                1 -> { // put it right after the song that's playing
+                    val cur = files.indexOfFirst { it.id == controller?.currentMediaItem?.mediaId }
+                    files.removeAt(pos)
+                    val at = if (cur < 0) 0 else (if (cur >= pos) cur else cur + 1).coerceAtMost(files.size)
+                    files.add(at, s); plChanged()
+                    // the player's queue follows the new order (the song playing carries on where it is)
+                    if (songsActive()) controller?.let { c -> startItems(c, files, files.indexOfFirst { it.id == c.currentMediaItem?.mediaId }.coerceAtLeast(0), emptyMap(), c.currentPosition) }
+                    Toast.makeText(this, tr("Plays next", "Suena a continuación"), Toast.LENGTH_SHORT).show()
+                }
+                2 -> if (pos > 0) { files.removeAt(pos); files.add(pos - 1, s); plChanged() }
+                3 -> if (pos < files.size - 1) { files.removeAt(pos); files.add(pos + 1, s); plChanged() }
+                4 -> Thread { val t = Tracks.info(this, s); runOnUiThread { android.app.AlertDialog.Builder(this).setTitle(s.title).setMessage(t).setPositiveButton("OK", null).show() } }.start()
+                5 -> { files.removeAt(pos); plChanged() }
+            }
+        }.setNegativeButton(tr("Close", "Cerrar"), null).show()
+    }
+
+    private fun delDialog() {
+        if (files.isEmpty()) return
+        android.app.AlertDialog.Builder(this).setTitle(tr("Remove songs", "Quitar canciones"))
+            .setItems(arrayOf(tr("Remove one song… (or long-press it)", "Quitar una canción… (o mantenla presionada)"), tr("Remove songs whose file is gone", "Quitar canciones cuyo archivo ya no está"), tr("Clear the whole list", "Vaciar toda la lista"))) { _, w ->
+                when (w) {
+                    0 -> android.app.AlertDialog.Builder(this).setTitle(tr("Remove which song?", "¿Qué canción quito?"))
+                        .setItems(files.mapIndexed { i, f -> "${i + 1}. ${f.title}" }.toTypedArray()) { _, i -> files.removeAt(i); plChanged() }.show()
+                    1 -> Thread {
+                        val gone = files.filter { !Tracks.exists(this, it) }.map { it.id }.toSet()
+                        runOnUiThread { files.removeAll { it.id in gone }; plChanged(); Toast.makeText(this, tr("Removed ${gone.size}", "Quitadas ${gone.size}"), Toast.LENGTH_SHORT).show() }
+                    }.start()
+                    2 -> android.app.AlertDialog.Builder(this).setMessage(tr("Clear the whole list? (the files stay on your phone)", "¿Vaciar toda la lista? (los archivos quedan en tu teléfono)"))
+                        .setPositiveButton(tr("Clear", "Vaciar")) { _, _ -> files.clear(); plChanged() }.setNegativeButton(tr("Cancel", "Cancelar"), null).show()
+                }
+            }.setNegativeButton(tr("Close", "Cerrar"), null).show()
+    }
+
+    private fun plNames(): List<String> = prefs.getString("plNames", "")!!.split('\n').filter { it.isNotEmpty() }
+
+    private fun plMenu() {
+        val items = arrayOf(tr("Sort by title", "Ordenar por título"), tr("Sort by artist", "Ordenar por artista"), tr("Sort by order added", "Ordenar por orden agregado"),
+            tr("💾 Save this list as…", "💾 Guardar esta lista como…"), tr("📂 Open a saved list…", "📂 Abrir una lista guardada…"), tr("🗑 Delete a saved list…", "🗑 Borrar una lista guardada…"))
+        android.app.AlertDialog.Builder(this).setTitle(tr("Playlist", "Lista")).setItems(items) { _, w ->
+            when (w) {
+                0 -> { files.sortBy { it.title.lowercase() }; plChanged() }
+                1 -> { files.sortWith(compareBy({ it.artist.isEmpty() }, { it.artist.lowercase() }, { it.title.lowercase() })); plChanged() }
+                2 -> { files.sortBy { it.pop }; plChanged() }
+                3 -> {
+                    val e = edit(tr("Name", "Nombre"))
+                    android.app.AlertDialog.Builder(this).setTitle(tr("Save list as", "Guardar lista como")).setView(e)
+                        .setPositiveButton(tr("Save", "Guardar")) { _, _ ->
+                            val n = e.text.toString().trim().replace('\n', ' ')
+                            if (n.isNotEmpty()) {
+                                save("pl_$n", files)
+                                prefs.edit().putString("plNames", (plNames().filter { it != n } + n).joinToString("\n")).apply()
+                                Toast.makeText(this, tr("Saved “$n”", "Guardada “$n”"), Toast.LENGTH_SHORT).show()
+                            }
+                        }.setNegativeButton(tr("Cancel", "Cancelar"), null).show()
+                }
+                4, 5 -> {
+                    val names = plNames()
+                    if (names.isEmpty()) { Toast.makeText(this, tr("No saved lists yet", "Aún no hay listas guardadas"), Toast.LENGTH_SHORT).show(); return@setItems }
+                    android.app.AlertDialog.Builder(this).setTitle(if (w == 4) tr("Open list", "Abrir lista") else tr("Delete list", "Borrar lista"))
+                        .setItems(names.map { "$it (${load("pl_$it").size})" }.toTypedArray()) { _, i ->
+                            val n = names[i]
+                            if (w == 4) { files = load("pl_$n"); plChanged(); readTags() }
+                            else { prefs.edit().remove("pl_$n").putString("plNames", names.filter { it != n }.joinToString("\n")).apply() }
+                        }.show()
+                }
+            }
+        }.setNegativeButton(tr("Close", "Cerrar"), null).show()
+    }
+
     private fun selectTab(i: Int) {
         tab = i
         tabViews.forEachIndexed { k, t ->
@@ -1365,6 +1569,8 @@ class MainActivity : Activity() {
         updateFilterBar()
         urlForm.visibility = if (i == 3) View.VISIBLE else View.GONE
         addRow.visibility = if (i == 2) View.VISIBLE else View.GONE
+        plHeader.visibility = if (i == 2) View.VISIBLE else View.GONE
+        if (i == 2) { updatePlHeader(); styleModes(); readTags() }
         listView.visibility = if (i >= 4) View.GONE else View.VISIBLE
         treeRow.visibility = if (i == 5) View.VISIBLE else View.GONE
         treeList.visibility = if (i == 5) View.VISIBLE else View.GONE
@@ -1373,7 +1579,7 @@ class MainActivity : Activity() {
         msg.visibility = View.GONE
         if (i == 4) buildEq()
         if (i == 1 && favs.isEmpty()) { msg.visibility = View.VISIBLE; msg.text = tr("No favorites yet.\nTap ☆ on a station to save it.", "Aún no tienes favoritas.\nToca ☆ en una estación para guardarla.") }
-        if (i == 2 && files.isEmpty()) { msg.visibility = View.VISIBLE; msg.text = tr("Tap + MP3 to add music from your phone.", "Toca + MP3 para agregar música de tu teléfono.") }
+        if (i == 2 && files.isEmpty()) { msg.visibility = View.VISIBLE; msg.text = tr("Tap ＋ ADD (or ⏏ in the player) to add music from your phone.", "Toca ＋ AGREGAR (o ⏏ en el reproductor) para agregar música de tu teléfono.") }
         if (i == 3 && urls.isEmpty()) { msg.visibility = View.VISIBLE; msg.text = tr("Paste any stream URL (MP3, AAC, HLS) and save it.", "Pega la URL de cualquier stream (MP3, AAC, HLS) y guárdala.") }
         if (i == 0 && radio.isEmpty() && !loading) { msg.visibility = View.VISIBLE; msg.text = tr("Tap ↻ to discover stations.", "Toca ↻ para descubrir estaciones.") }
         adapter.notifyDataSetChanged()
@@ -1453,6 +1659,7 @@ class MainActivity : Activity() {
         override fun getItemId(position: Int) = position.toLong()
         override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
             val s = shown()[position]
+            if (tab == 2) return songRow(position, s)
             val row = LinearLayout(this@MainActivity).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(8), dp(9), dp(4), dp(9)) }
             val current = controller?.currentMediaItem?.mediaId == s.id
             row.background = bg(if (current) Color.argb(40, Color.red(th.led), Color.green(th.led), Color.blue(th.led)) else Color.TRANSPARENT, 8)

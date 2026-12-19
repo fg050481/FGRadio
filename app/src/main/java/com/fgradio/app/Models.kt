@@ -13,16 +13,19 @@ data class Station(
     val local: Boolean = false,
     val state: String = "",
     val pop: Int = 0, // popularity: directory clicks + votes (0 = unknown yet)
-    val logo: String = "" // the directory's favicon link (may be empty)
+    val logo: String = "", // the directory's favicon link (may be empty)
+    val artist: String = "", // songs: from the file's tags
+    val durMs: Long = 0       // songs: length (0 = not read yet)
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("id", id).put("title", title).put("url", url).put("country", country)
-        .put("cc", cc).put("bitrate", bitrate).put("tags", tags).put("local", local).put("state", state).put("pop", pop).put("logo", logo)
+        .put("cc", cc).put("bitrate", bitrate).put("tags", tags).put("local", local).put("state", state).put("pop", pop).put("logo", logo).put("artist", artist).put("durMs", durMs)
 
     companion object {
         fun from(o: JSONObject) = Station(
             o.optString("id"), o.optString("title"), o.optString("url"), o.optString("country"),
-            o.optString("cc"), o.optInt("bitrate"), o.optString("tags"), o.optBoolean("local"), o.optString("state"), o.optInt("pop"), o.optString("logo")
+            o.optString("cc"), o.optInt("bitrate"), o.optString("tags"), o.optBoolean("local"), o.optString("state"), o.optInt("pop"), o.optString("logo"),
+            o.optString("artist"), o.optLong("durMs")
         )
     }
 }

@@ -90,7 +90,8 @@ class PlaybackService : MediaSessionService() {
                 player.prepare()
             }
             // Safety net: the user wants playback but the player is parked in IDLE/ENDED with nothing scheduled -> restart it.
-            if (wantPlay && player.mediaItemCount > 0 &&
+            // (only for radio: a playlist that reached its end has simply finished)
+            if (wantPlay && player.mediaItemCount > 0 && player.currentMediaItem?.localConfiguration?.uri?.scheme?.startsWith("http") == true &&
                 (player.playbackState == Player.STATE_IDLE || player.playbackState == Player.STATE_ENDED) &&
                 !handler.hasCallbacks(retryRun)
             ) {
