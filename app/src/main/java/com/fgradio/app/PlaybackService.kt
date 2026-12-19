@@ -119,7 +119,10 @@ class PlaybackService : MediaSessionService() {
         }
 
         val load = androidx.media3.exoplayer.DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, 50_000, 1_000, 2_000)
+            // Live radio arrives at real-time speed, so the amount waited for before playing is the cushion that stays
+            // for the rest of the session. Start fast (1.5 s); after a dropout wait for 6 s, so a weak signal (car) doesn't
+            // cut the sound every few seconds.
+            .setBufferDurationsMs(15_000, 50_000, 1_500, 6_000)
             .build()
         player = ExoPlayer.Builder(this)
             .setLoadControl(load)
@@ -147,6 +150,8 @@ class PlaybackService : MediaSessionService() {
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 // Only a deliberate user action changes the intent; focus loss / noisy etc. do not.
                 if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) wantPlay = playWhenReady
+                // car / headphones disconnected: that is a real stop, don't let the watchdog start it again on the phone speaker later
+                else if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY) wantPlay = false
                 else if (playWhenReady) wantPlay = true
                 AppLog.i("service", "playWhenReady=$playWhenReady reason=$reason wantPlay=$wantPlay")
             }
@@ -198,9 +203,11 @@ class PlaybackService : MediaSessionService() {
 
         session = MediaSession.Builder(this, player).setCallback(object : MediaSession.Callback {
             override fun onPlayerCommandRequest(session: MediaSession, controller: MediaSession.ControllerInfo, playerCommand: Int): Int {
-                val outside = controller.packageName != packageName
-                if (outside && (playerCommand == Player.COMMAND_PLAY_PAUSE || playerCommand == Player.COMMAND_STOP || playerCommand == Player.COMMAND_SEEK_TO_NEXT || playerCommand == Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM))
-                    AppLog.i("service", "command $playerCommand from ${controller.packageName} state=${player.playbackState} playWhenReady=${player.playWhenReady}")
+                // Only the app's own screen carries the "fg_ui" hint. Bluetooth / car buttons can arrive under our own
+                // package name (the system passes them through our media session), so the package name can't be trusted.
+                val outside = !controller.connectionHints.getBoolean("fg_ui", false)
+                if (playerCommand == Player.COMMAND_PLAY_PAUSE || playerCommand == Player.COMMAND_STOP || playerCommand == Player.COMMAND_SEEK_TO_NEXT || playerCommand == Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                    AppLog.i("service", "command $playerCommand from ${if (outside) "outside (${controller.packageName})" else "app screen"} state=${player.playbackState} playWhenReady=${player.playWhenReady}")
                 // Car stereos / Bluetooth send play-pause on their own while a station is loading (no sound for a few seconds,
                 // e.g. after "next" or when the signal drops); that turned into a pause that never resumed. Ignore it while
                 // loading; a second press within 5 s still pauses, so a real pause from the car keeps working.

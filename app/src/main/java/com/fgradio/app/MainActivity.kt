@@ -235,7 +235,8 @@ class MainActivity : Activity() {
     private fun connect() {
         if (controller != null || connecting != null) return // one controller per activity (it used to leak one per tab change)
         val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
-        val f = MediaController.Builder(this, token).buildAsync()
+        // marks this controller as the app's own screen, so the service can tell our buttons from the car's / Bluetooth's
+        val f = MediaController.Builder(this, token).setConnectionHints(android.os.Bundle().apply { putBoolean("fg_ui", true) }).buildAsync()
         connecting = f
         AppLog.i("player", "connecting controller")
         f.addListener({
