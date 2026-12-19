@@ -117,6 +117,12 @@ class PlaybackService : MediaSessionService() {
         val policy = object : DefaultLoadErrorHandlingPolicy() {
             // Keep retrying network errors forever instead of giving up after 3 tries.
             override fun getMinimumLoadableRetryCount(dataType: Int): Int = Int.MAX_VALUE
+            // a file on the phone that can't be read won't get better by retrying: report it (the player then skips it)
+            override fun getRetryDelayMsFor(info: androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+                val scheme = info.loadEventInfo.uri.scheme
+                if (scheme == "content" || scheme == "file") return C.TIME_UNSET
+                return super.getRetryDelayMsFor(info)
+            }
         }
 
         val load = androidx.media3.exoplayer.DefaultLoadControl.Builder()
@@ -127,7 +133,9 @@ class PlaybackService : MediaSessionService() {
             .build()
         player = ExoPlayer.Builder(this)
             .setLoadControl(load)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(http).setLoadErrorHandlingPolicy(policy))
+            // DefaultDataSource: http(s) streams through [http], and also the phone's own files (content://, file://) for the playlist.
+            // (Only the http source was here, so a song from the phone could never be opened and sat "loading" forever.)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(androidx.media3.datasource.DefaultDataSource.Factory(this, http)).setLoadErrorHandlingPolicy(policy))
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
@@ -193,6 +201,12 @@ class PlaybackService : MediaSessionService() {
 
             override fun onPlayerError(error: PlaybackException) {
                 AppLog.e("service", "player error ${error.errorCodeName} retry=$errorRetries: ${error.message}")
+                // a song file that can't be played: go on to the next song (no endless retries)
+                if (player.currentMediaItem?.localConfiguration?.uri?.scheme?.startsWith("http") == false) {
+                    AppLog.w("service", "can't play '${player.currentMediaItem?.mediaMetadata?.title}' -> next song")
+                    if (player.hasNextMediaItem()) { player.seekToNextMediaItem(); player.prepare(); player.playWhenReady = true }
+                    return
+                }
                 if (wantPlay) {
                     errorRetries++
                     val delay = minOf(2_000L * errorRetries, 10_000L)   // keeps retrying (every 10 s at most) instead of giving up
