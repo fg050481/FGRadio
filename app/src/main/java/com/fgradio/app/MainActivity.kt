@@ -386,7 +386,7 @@ class MainActivity : Activity() {
                 val dur = c.duration
                 if (uri == null) time.text = "00:00"
                 else if (streaming && (dur == C.TIME_UNSET || c.isCurrentMediaItemLive)) time.text = "LIVE"
-                else time.text = fmt(c.currentPosition)
+                else if (!seeking) time.text = fmt(c.currentPosition)
                 val seekable = !streaming && dur != C.TIME_UNSET && dur > 0
                 if (seekable && uri != null) {
                     // songs: time left next to "♪ 3/24"
@@ -966,11 +966,16 @@ class MainActivity : Activity() {
             max = 1000; visibility = View.GONE
             progressTintList = ColorStateList.valueOf(th.led); thumbTintList = ColorStateList.valueOf(th.led)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                // Dragging only shows where it will jump to; the song jumps once, when the finger is lifted.
+                // (It used to jump on every pixel of the drag: dozens of jumps a second made the song stutter and hang.)
                 override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
-                    if (fromUser) controller?.let { c -> if (c.duration > 0) c.seekTo(c.duration * p / 1000) }
+                    if (fromUser && seeking) controller?.let { c -> if (c.duration > 0) time.text = fmt(c.duration * p / 1000) }
                 }
                 override fun onStartTrackingTouch(s: SeekBar?) { seeking = true }
-                override fun onStopTrackingTouch(s: SeekBar?) { seeking = false }
+                override fun onStopTrackingTouch(s: SeekBar?) {
+                    seeking = false
+                    controller?.let { c -> if (c.duration > 0 && s != null) c.seekTo(c.duration * s.progress / 1000) }
+                }
             })
         }
         card.addView(seek)

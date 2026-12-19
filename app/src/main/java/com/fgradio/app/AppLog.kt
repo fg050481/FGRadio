@@ -34,7 +34,8 @@ object AppLog {
             } catch (_: Throwable) { }
             prev?.uncaughtException(t, e)
         }
-        i("app", "=== $who started · FGRadio · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · ${Build.MANUFACTURER} ${Build.MODEL}")
+        val ver = try { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName } catch (_: Exception) { "?" }
+        i("app", "=== $who started · FGRadio $ver · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · ${Build.MANUFACTURER} ${Build.MODEL}")
     }
 
     fun i(tag: String, msg: String) { Log.i("FG/$tag", msg); write("I", tag, msg) }
