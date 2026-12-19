@@ -47,6 +47,9 @@ class PlaybackService : MediaSessionService() {
     /** When the current station was chosen and whether it has played yet (a dead stream never reaches READY). */
     private var itemStartedAt = 0L
     private var itemPlayed = false
+    /** Reconnects that didn't bring sound back; at 2 the player is rebuilt. */
+    private var stallStrikes = 0
+    private var lastRebuild = 0L
     private val retryRun = Runnable {
         if (wantPlay && player.mediaItemCount > 0) {
             AppLog.i("service", "retry prepare")
@@ -82,12 +85,19 @@ class PlaybackService : MediaSessionService() {
 
     private val watchdog = object : Runnable {
         override fun run() {
-            // Stuck "buffering" for 20 s on a live stream -> reconnect.
-            if (player.playWhenReady && bufferingSince > 0 &&
-                SystemClock.elapsedRealtime() - bufferingSince > 20_000
-            ) {
-                bufferingSince = SystemClock.elapsedRealtime()
-                player.prepare()
+            val now = SystemClock.elapsedRealtime()
+            val local = player.currentMediaItem?.localConfiguration?.uri?.scheme?.startsWith("http") == false
+            if (player.playWhenReady && bufferingSince > 0) {
+                val stuck = now - bufferingSince
+                if (local && stuck > 4_000) {
+                    // a song on the phone opens in well under a second: 4 s "loading" means the player itself is hung
+                    rebuildPlayer("song '${player.currentMediaItem?.mediaMetadata?.title}' loading for ${stuck / 1000} s")
+                } else if (!local && stuck > 20_000) {
+                    // stuck "buffering" for 20 s on a live stream -> reconnect; if that didn't help either, the player is hung
+                    stallStrikes++
+                    if (stallStrikes >= 2) rebuildPlayer("station '${player.currentMediaItem?.mediaMetadata?.title}' loading for ${stuck / 1000} s after a reconnect")
+                    else { AppLog.w("service", "loading for ${stuck / 1000} s -> reconnect"); bufferingSince = now; player.prepare() }
+                }
             }
             // Safety net: the user wants playback but the player is parked in IDLE/ENDED with nothing scheduled -> restart it.
             // (only for radio: a playlist that reached its end has simply finished)
@@ -100,7 +110,7 @@ class PlaybackService : MediaSessionService() {
                 player.prepare()
                 player.playWhenReady = true
             }
-            handler.postDelayed(this, 5_000)
+            handler.postDelayed(this, 2_000)
         }
     }
 
@@ -108,6 +118,38 @@ class PlaybackService : MediaSessionService() {
         super.onCreate()
         AppLog.init(this, "PlaybackService")
 
+        player = newPlayer()
+        player.addListener(listener)
+        audioSessionId = player.audioSessionId
+        setupEq(audioSessionId)
+
+        session = MediaSession.Builder(this, player).setCallback(object : MediaSession.Callback {
+            override fun onPlayerCommandRequest(session: MediaSession, controller: MediaSession.ControllerInfo, playerCommand: Int): Int {
+                // Only the app's own screen carries the "fg_ui" hint. Bluetooth / car buttons can arrive under our own
+                // package name (the system passes them through our media session), so the package name can't be trusted.
+                val outside = !controller.connectionHints.getBoolean("fg_ui", false)
+                if (playerCommand == Player.COMMAND_PLAY_PAUSE || playerCommand == Player.COMMAND_STOP || playerCommand == Player.COMMAND_SEEK_TO_NEXT || playerCommand == Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                    AppLog.i("service", "command $playerCommand from ${if (outside) "outside (${controller.packageName})" else "app screen"} state=${player.playbackState} playWhenReady=${player.playWhenReady}")
+                // Car stereos / Bluetooth send play-pause on their own while a station is loading (no sound for a few seconds,
+                // e.g. after "next" or when the signal drops); that turned into a pause that never resumed. Ignore it while
+                // loading; a second press within 5 s still pauses, so a real pause from the car keeps working.
+                if (outside && (playerCommand == Player.COMMAND_PLAY_PAUSE || playerCommand == Player.COMMAND_STOP) && wantPlay && player.playWhenReady &&
+                    player.playbackState != Player.STATE_READY
+                ) {
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - lastIgnoredPause > 5_000) {
+                        lastIgnoredPause = now
+                        AppLog.w("service", "ignored play/pause from ${controller.packageName} while loading (state=${player.playbackState})")
+                        return androidx.media3.session.SessionResult.RESULT_INFO_SKIPPED
+                    }
+                }
+                return super.onPlayerCommandRequest(session, controller, playerCommand)
+            }
+        }).build()
+        handler.postDelayed(watchdog, 5_000)
+    }
+
+    private fun newPlayer(): ExoPlayer {
         val http = DefaultHttpDataSource.Factory()
             .setUserAgent("FGRadio/1.0")
             .setAllowCrossProtocolRedirects(true)
@@ -131,7 +173,7 @@ class PlaybackService : MediaSessionService() {
             // cut the sound every few seconds.
             .setBufferDurationsMs(15_000, 50_000, 1_500, 6_000)
             .build()
-        player = ExoPlayer.Builder(this)
+        return ExoPlayer.Builder(this)
             .setLoadControl(load)
             // DefaultDataSource: http(s) streams through [http], and also the phone's own files (content://, file://) for the playlist.
             // (Only the http source was here, so a song from the phone could never be opened and sat "loading" forever.)
@@ -145,12 +187,12 @@ class PlaybackService : MediaSessionService() {
             )
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
+            .setReleaseTimeoutMs(800)
             .build()
 
-        audioSessionId = player.audioSessionId
-        setupEq(audioSessionId)
+    }
 
-        player.addListener(object : Player.Listener {
+    private val listener = object : Player.Listener {
             override fun onAudioSessionIdChanged(id: Int) {
                 audioSessionId = id
                 setupEq(id)
@@ -185,7 +227,7 @@ class PlaybackService : MediaSessionService() {
                 bufferingSince = if (state == Player.STATE_BUFFERING) SystemClock.elapsedRealtime() else 0L
                 loadingAudio = state == Player.STATE_BUFFERING
                 if (state == Player.STATE_READY) {
-                    errorRetries = 0
+                    errorRetries = 0; stallStrikes = 0
                     if (!itemPlayed) {
                         itemPlayed = true
                         if (itemStartedAt > 0) AppLog.i("service", "started in ${SystemClock.elapsedRealtime() - itemStartedAt} ms")
@@ -214,32 +256,41 @@ class PlaybackService : MediaSessionService() {
                     handler.postDelayed(retryRun, delay)
                 }
             }
-        })
+        }
 
-        session = MediaSession.Builder(this, player).setCallback(object : MediaSession.Callback {
-            override fun onPlayerCommandRequest(session: MediaSession, controller: MediaSession.ControllerInfo, playerCommand: Int): Int {
-                // Only the app's own screen carries the "fg_ui" hint. Bluetooth / car buttons can arrive under our own
-                // package name (the system passes them through our media session), so the package name can't be trusted.
-                val outside = !controller.connectionHints.getBoolean("fg_ui", false)
-                if (playerCommand == Player.COMMAND_PLAY_PAUSE || playerCommand == Player.COMMAND_STOP || playerCommand == Player.COMMAND_SEEK_TO_NEXT || playerCommand == Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
-                    AppLog.i("service", "command $playerCommand from ${if (outside) "outside (${controller.packageName})" else "app screen"} state=${player.playbackState} playWhenReady=${player.playWhenReady}")
-                // Car stereos / Bluetooth send play-pause on their own while a station is loading (no sound for a few seconds,
-                // e.g. after "next" or when the signal drops); that turned into a pause that never resumed. Ignore it while
-                // loading; a second press within 5 s still pauses, so a real pause from the car keeps working.
-                if (outside && (playerCommand == Player.COMMAND_PLAY_PAUSE || playerCommand == Player.COMMAND_STOP) && wantPlay && player.playWhenReady &&
-                    player.playbackState != Player.STATE_READY
-                ) {
-                    val now = SystemClock.elapsedRealtime()
-                    if (now - lastIgnoredPause > 5_000) {
-                        lastIgnoredPause = now
-                        AppLog.w("service", "ignored play/pause from ${controller.packageName} while loading (state=${player.playbackState})")
-                        return androidx.media3.session.SessionResult.RESULT_INFO_SKIPPED
-                    }
-                }
-                return super.onPlayerCommandRequest(session, controller, playerCommand)
-            }
-        }).build()
-        handler.postDelayed(watchdog, 5_000)
+    /**
+     * The player stopped responding: it stays "loading" and new stations or songs never start (only killing the app helped).
+     * Throw it away and continue the same queue on a fresh one; the screen, the car and the notification follow,
+     * because the media session just switches to the new player.
+     */
+    private fun rebuildPlayer(why: String) {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastRebuild < 10_000) return
+        lastRebuild = now
+        val old = player
+        val items = (0 until old.mediaItemCount).map { old.getMediaItemAt(it) }
+        if (items.isEmpty()) return
+        val index = old.currentMediaItemIndex.coerceIn(0, items.size - 1)
+        val local = items[index].localConfiguration?.uri?.scheme?.startsWith("http") == false
+        val pos = if (local) old.currentPosition else C.TIME_UNSET
+        val shuffle = old.shuffleModeEnabled; val repeat = old.repeatMode; val volume = old.volume
+        AppLog.w("service", "player hung ($why) -> new player, continuing item ${index + 1}/${items.size}")
+        old.removeListener(listener)
+        val t0 = SystemClock.elapsedRealtime()
+        try { old.release() } catch (e: Exception) { AppLog.w("service", "old player release: ${e.message}") }
+        AppLog.i("service", "old player released in ${SystemClock.elapsedRealtime() - t0} ms")
+        val p = newPlayer()
+        player = p
+        p.addListener(listener)
+        p.shuffleModeEnabled = shuffle; p.repeatMode = repeat; p.volume = volume
+        p.setMediaItems(items, index, pos)
+        bufferingSince = 0L; stallStrikes = 0; itemStartedAt = now; itemPlayed = false
+        session?.player = p
+        audioSessionId = p.audioSessionId
+        setupEq(audioSessionId)
+        wantPlay = true
+        p.prepare()
+        p.playWhenReady = true
     }
 
     /** Equalizer attached to the player audio session (works with the screen off). Settings come from prefs. */
