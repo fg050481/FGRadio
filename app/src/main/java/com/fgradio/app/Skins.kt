@@ -59,6 +59,23 @@ private fun styleKeys(a: MainActivity, ctrl: LinearLayout, top: String, bottom: 
     }
 }
 
+/** Classic bevelled keys: light edge top-left, dark edge bottom-right, flat face (like an old desktop player). */
+private fun bevelKeys(a: MainActivity, ctrl: LinearLayout, faceTop: String, faceBottom: String, light: String, dark: String, icon: String) {
+    val e = a.dp(2)
+    for (i in 0 until ctrl.childCount) (ctrl.getChildAt(i) as TextView).apply {
+        val layers = arrayOf(
+            GradientDrawable().apply { setColor(Color.parseColor(dark)); cornerRadius = a.dp(3).toFloat() },
+            GradientDrawable().apply { setColor(Color.parseColor(light)); cornerRadius = a.dp(3).toFloat() },
+            GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(Color.parseColor(faceTop), Color.parseColor(faceBottom))).apply { cornerRadius = a.dp(2).toFloat() },
+        )
+        background = android.graphics.drawable.LayerDrawable(layers).apply {
+            setLayerInset(1, 0, 0, e, e)      // light: top + left
+            setLayerInset(2, e, e, e, e)      // face
+        }
+        setTextColor(Color.parseColor(icon))
+    }
+}
+
 /** Puts a fixed-shape deck view in the middle of the available width (used when it is drawn smaller than the screen). */
 private fun centered(a: MainActivity, v: View): FrameLayout = FrameLayout(a).apply {
     addView(v, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
@@ -66,6 +83,10 @@ private fun centered(a: MainActivity, v: View): FrameLayout = FrameLayout(a).app
 
 object DefaultSkin : Skin {
     override val id = 0
+    override fun styleControls(a: MainActivity, ctrl: LinearLayout, playBtn: TextView) {
+        bevelKeys(a, ctrl, "#4A5163", "#343947", "#8C95AB", "#101318", "#C9D0DE")
+        playBtn.setTextColor(a.th.led)
+    }
     override fun title(es: Boolean) = if (es) "Predeterminado" else "Default"
     override val theme: Theme? = null
     override fun build(a: MainActivity, v: PlayerViews, card: LinearLayout): Deck? {
@@ -353,8 +374,8 @@ private object StormSkinImpl : RetroSkin(5, "Storm 90s ⚡", "Tormenta 90s ⚡",
     "#5CFF5C", "#7CFC00", "#B8C4E8", "#3A4A80", Typeface.MONOSPACE) {
     override val theme: Theme? get() = STORM
     override fun styleControls(a: MainActivity, ctrl: LinearLayout, playBtn: TextView) {
-        styleKeys(a, ctrl, "#A3AABD", "#4A5064", "#14182A", "#F0F3FA", 3)
-        playBtn.setTextColor(Color.parseColor("#5CFF5C"))
+        bevelKeys(a, ctrl, "#B4BACB", "#7D8498", "#E6EAF4", "#22263A", "#1C2030")
+        playBtn.setTextColor(Color.parseColor("#1FAF2F"))
     }
 }
 val StormSkin: Skin get() = StormSkinImpl

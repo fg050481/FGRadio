@@ -112,6 +112,8 @@ class MainActivity : Activity() {
     private lateinit var viz: VisualizerView
     private lateinit var seek: SeekBar
     private lateinit var playBtn: TextView
+    private lateinit var pauseBtn: TextView
+    private var keyLit = 0; private var keyDim = 0
     private lateinit var tabViews: List<TextView>
     private lateinit var searchRow: LinearLayout
     private lateinit var chipsScroll: HorizontalScrollView
@@ -288,7 +290,9 @@ class MainActivity : Activity() {
 
     private fun refreshPlayerUiInner() {
         val c = controller ?: return
-        playBtn.text = if (c.playWhenReady && c.playbackState != Player.STATE_IDLE && c.playbackState != Player.STATE_ENDED) "⏸" else "▶"
+        val active = c.playWhenReady && c.playbackState != Player.STATE_IDLE && c.playbackState != Player.STATE_ENDED
+        playBtn.setTextColor(if (active) keyLit else keyDim); playBtn.invalidate()
+        pauseBtn.setTextColor(if (!active && c.currentMediaItem != null && c.playbackState != Player.STATE_IDLE) keyLit else keyDim); pauseBtn.invalidate()
         for (v in vizViews) v.playing = c.isPlaying
         cassette?.let { it.playing = c.isPlaying }
         val item = c.currentMediaItem
@@ -314,7 +318,7 @@ class MainActivity : Activity() {
         song.visibility = if (songText.isEmpty()) View.GONE else View.VISIBLE
         carSong?.text = if (songText.isNotEmpty()) songText else if (station.isNotEmpty()) station else "FGRADIO"
         carStation?.text = if (songText.isNotEmpty()) station else ""
-        carPlay?.text = playBtn.text
+        carPlay?.text = if (active) "⏸" else "▶"
         setStatus(
             when (c.playbackState) {
                 Player.STATE_BUFFERING -> if (c.playWhenReady) tr("LOADING…", "CARGANDO…") else tr("PAUSED", "PAUSA")
@@ -528,6 +532,13 @@ class MainActivity : Activity() {
         if (c.hasNextMediaItem()) c.seekToNextMediaItem() else c.seekToDefaultPosition(0)
         if (c.playbackState == Player.STATE_IDLE || c.playbackState == Player.STATE_ENDED) c.prepare()
         c.play()
+    }
+
+    /** ▶ key: start (or resume) — never pauses; pausing is the ⏸ key. */
+    private fun playOnly() {
+        val c = controller ?: return
+        val active = c.playWhenReady && c.playbackState != Player.STATE_IDLE && c.playbackState != Player.STATE_ENDED
+        if (!active) togglePlay()
     }
 
     private fun togglePlay() {
@@ -923,7 +934,8 @@ class MainActivity : Activity() {
 
         // player card
         val card = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = bg(th.panel, 14, th.edge); setPadding(dp(8), dp(8), dp(8), dp(8)) }
-        time = tv("00:00", 32f, th.led, true).apply { typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD); minWidth = dp(104); setShadowLayer(14f, 0f, 0f, th.led2) }
+        time = LiveTimeView(this).apply { text = "00:00"; setTextSize(TypedValue.COMPLEX_UNIT_SP, 32f); setTextColor(th.led)
+ typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD); minWidth = dp(104); setShadowLayer(14f, 0f, 0f, th.led2) }
         marq = tv(tr("FGRADIO — search a station or open your MP3s", "FGRADIO — busca una estación o abre tus MP3"), 13f, th.led, true).apply {
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD); isSingleLine = true
             ellipsize = TextUtils.TruncateAt.MARQUEE; marqueeRepeatLimit = -1; isSelected = true
@@ -964,13 +976,19 @@ class MainActivity : Activity() {
         card.addView(seek)
 
         val ctrl = LinearLayout(this)
-        fun cb(txt: String, w: Float, f: () -> Unit) = button(txt, 18f) { f() }.also { ctrl.addView(it, lp(0, dp(40), w, 3, 6, 3)) }
-        cb("⏮", 1f) { controller?.let { if (it.mediaItemCount > 0) it.seekToPreviousMediaItem() } }
-        playBtn = cb("▶", 1.5f) { togglePlay() }
+        // five keys of the same size, like a classic desktop player: ⏮ ▶ ⏸ ⏹ ⏭ (the one in use is lit)
+        fun cb(icon: Int, label: String, f: () -> Unit) = IconKey(this, icon).apply {
+            text = label; contentDescription = label; gravity = Gravity.CENTER; setTextColor(th.txt)
+            background = bg(th.btn, 10, th.edge); isClickable = true; setOnClickListener { f() }
+        }.also { ctrl.addView(it, lp(0, dp(40), 1f, 3, 6, 3)) }
+        cb(IconKey.PREV, "⏮") { controller?.let { if (it.mediaItemCount > 0) it.seekToPreviousMediaItem() } }
+        playBtn = cb(IconKey.PLAY, "▶") { playOnly() }
         playBtn.setTextColor(th.led)
-        cb("⏹", 1f) { controller?.stop() }
-        cb("⏭", 1f) { controller?.let { skipNext(it) } }
+        pauseBtn = cb(IconKey.PAUSE, "⏸") { controller?.pause() }
+        cb(IconKey.STOP, "⏹") { controller?.stop() }
+        cb(IconKey.NEXT, "⏭") { controller?.let { skipNext(it) } }
         try { Skins.byId(skin).styleControls(this, ctrl, playBtn) } catch (t: Throwable) { AppLog.e("skin", "styleControls failed", t) }
+        keyLit = playBtn.currentTextColor; keyDim = pauseBtn.currentTextColor
         card.addView(ctrl)
 
         // Volume (the phone's media volume) + "where is the station that's playing?"
@@ -1273,7 +1291,7 @@ class MainActivity : Activity() {
         box.addView(cv, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(110), 0f, 0, 0, 0, 10))
         val row = LinearLayout(this)
         row.addView(button("⏮", 34f) { controller?.let { if (it.mediaItemCount > 0) it.seekToPreviousMediaItem() } }, lp(0, dp(84), 1f, 0, 0, 4))
-        carPlay = button(playBtn.text.toString(), 38f) { togglePlay() }.apply { setTextColor(th.led) }
+        carPlay = button(if (controller?.isPlaying == true) "⏸" else "▶", 38f) { togglePlay() }.apply { setTextColor(th.led) }
         row.addView(carPlay, lp(0, dp(84), 1.4f, 4, 0, 4))
         row.addView(button("⏭", 34f) { controller?.let { skipNext(it) } }, lp(0, dp(84), 1f, 4))
         box.addView(row)
