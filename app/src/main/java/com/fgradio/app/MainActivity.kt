@@ -515,7 +515,9 @@ class MainActivity : Activity() {
             Sources.visible(prefs, f.s) && matchesRegion(f.s, cc) && matchesGenre(f.s, genre) && (q.isEmpty() || f.s.title.lowercase().contains(q) || f.s.tags.lowercase().contains(q) || f.s.country.lowercase().contains(q))
         }
         // Most popular music stations first, then news / talk / sports / religious, each group by popularity. Nothing is left out.
-        val sorted = list.sortedWith(compareBy<StationDb.Found>({ spokenTier(it.s) }, { -it.s.pop }, { it.s.title.lowercase() }))
+        // stations that gave no audio twice in a row (see PlaybackService) go to the end until they play again
+        val dead = list.associate { it.s.id to (prefs.getInt("dead_${it.s.id}", 0) >= 2) }
+        val sorted = list.sortedWith(compareBy<StationDb.Found>({ dead[it.s.id] }, { spokenTier(it.s) }, { -it.s.pop }, { it.s.title.lowercase() }))
         radio = sorted.map { it.s }.toMutableList()
         updateFilterBar()
         if (!loading) {
@@ -576,23 +578,31 @@ class MainActivity : Activity() {
             val startAt = System.currentTimeMillis()
             val reqs = Discovery.plan(prefs, code, q, gSel)
             val results = arrayOfNulls<List<Station>>(reqs.size)
+            // radio-browser requests and the extra sources all run at the same time; the run waits at most 12 s in total
+            // (it used to wait up to 30 s for one slow request, then fetch the extra sources one after the other)
             val ths = reqs.mapIndexed { i, r -> Thread { val b = httpGet(r.path); if (b != null) results[i] = parseStations(b) }.also { it.start() } }
-            ths.forEach { try { it.join(30000) } catch (e: Exception) { } }
+            val country = ccOf(code)
+            val extras = if (country.length == 2 && q.isEmpty()) Sources.all.filter {
+                Sources.enabled(prefs, it) && System.currentTimeMillis() - prefs.getLong("${it.id}_$country", 0) >= Sources.DAY_MS } else emptyList()
+            val extraRes = arrayOfNulls<Sources.Result>(extras.size)
+            val extraThs = extras.mapIndexed { i, src -> Thread { extraRes[i] = Sources.fetch(src, country) }.also { it.start() } }
+            val deadline = System.currentTimeMillis() + 12_000
+            (ths + extraThs).forEach { try { it.join((deadline - System.currentTimeMillis()).coerceAtLeast(1)) } catch (e: Exception) { } }
             var reached = false; var added = 0
             val merged = ArrayList<Station>()
-            for ((i, r) in reqs.withIndex()) { val l = results[i]; if (l != null) { reached = true; r.onDone(l.size); merged.addAll(l) } }
-            // extra sources (switchable): the country's list from each, at most once a day, added after radio-browser so its duplicates are skipped
-            val country = ccOf(code)
-            if (country.length == 2 && q.isEmpty()) for (src in Sources.all) {
-                if (!Sources.enabled(prefs, src) || System.currentTimeMillis() - prefs.getLong("${src.id}_$country", 0) < Sources.DAY_MS) continue
-                val r = Sources.fetch(src, country)
-                if (r == null) { AppLog.w("source", "${src.id} cc=$country unreachable"); continue }
+            var late = 0
+            for ((i, r) in reqs.withIndex()) { val l = results[i]; if (l != null) { reached = true; r.onDone(l.size); merged.addAll(l) } else if (ths[i].isAlive) late++ }
+            if (merged.isNotEmpty()) added += StationDb.add(merged, startAt) // radio-browser first, so its version of a station wins
+            for ((i, src) in extras.withIndex()) {
+                val r = extraRes[i]
+                if (r == null) { AppLog.w("source", "${src.id} cc=$country ${if (extraThs[i].isAlive) "too slow (next ↻ tries again)" else "unreachable"}"); continue }
                 val before = StationDb.size()
-                if (reached) { added += StationDb.add(merged, startAt); merged.clear() }
                 val n = StationDb.add(r.stations, startAt); added += n; reached = true
                 prefs.edit().putLong("${src.id}_$country", System.currentTimeMillis()).apply()
                 AppLog.i("source", "${src.id} cc=$country got=${r.stations.size} new=$n (db $before -> ${StationDb.size()}) ${r.bytes / 1024} KB in ${r.ms} ms from ${r.host}")
             }
+            merged.clear()
+            AppLog.i("discover", "run took ${System.currentTimeMillis() - startAt} ms (${reqs.size} directory requests, $late too slow, ${extras.size} extra sources)")
             if (reached) { added += StationDb.add(merged, startAt); StationDb.save(this); prefs.edit().putLong("lastRun", startAt).apply() }
             runOnUiThread {
                 if (my != reqId) return@runOnUiThread

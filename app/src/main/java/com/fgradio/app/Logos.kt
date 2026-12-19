@@ -80,6 +80,9 @@ object Logos {
                 } else if (!allowNet) {
                     skippedMetered.incrementAndGet()
                 } else {
+                    // a station is starting: let it have the bandwidth first (waits up to 8 s)
+                    var waited = 0
+                    while (PlaybackService.loadingAudio && waited < 8000) { Thread.sleep(250); waited += 250 }
                     val t = SystemClock.elapsedRealtime()
                     val data = download(url)
                     netMs.addAndGet(SystemClock.elapsedRealtime() - t)

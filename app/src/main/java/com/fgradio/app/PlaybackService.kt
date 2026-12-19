@@ -30,6 +30,8 @@ class PlaybackService : MediaSessionService() {
     companion object {
         @Volatile var audioSessionId: Int = 0
         @Volatile var equalizer: Equalizer? = null
+        /** True while a station is starting or re-buffering: logo downloads wait so the stream gets the bandwidth. */
+        @Volatile var loadingAudio = false
     }
 
     private var session: MediaSession? = null
@@ -40,6 +42,9 @@ class PlaybackService : MediaSessionService() {
     /** True while the user wants sound (last explicit play/pause was "play"); survives station changes and errors. */
     private var wantPlay = false
     private var lastIgnoredPause = 0L
+    /** When the current station was chosen and whether it has played yet (a dead stream never reaches READY). */
+    private var itemStartedAt = 0L
+    private var itemPlayed = false
     private val retryRun = Runnable {
         if (wantPlay && player.mediaItemCount > 0) {
             AppLog.i("service", "retry prepare")
@@ -49,8 +54,25 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    private fun online(): Boolean = try {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        cm.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+    } catch (e: Exception) { true }
+
     private val watchdog = object : Runnable {
         override fun run() {
+            // A station that gives no audio 15 s after being chosen, while the internet works, is dead or blocked: go to the next.
+            // (Without a signal it waits instead, and plays when the signal comes back.)
+            if (wantPlay && !itemPlayed && itemStartedAt > 0 && player.mediaItemCount > 1 &&
+                SystemClock.elapsedRealtime() - itemStartedAt > 15_000 && player.playbackState != Player.STATE_READY && online()
+            ) {
+                AppLog.w("service", "no audio from '${player.currentMediaItem?.mediaMetadata?.title}' after 15 s (${player.currentMediaItem?.localConfiguration?.uri}) -> next")
+                player.currentMediaItem?.mediaId?.let { id ->
+                    val p = getSharedPreferences("fg", Context.MODE_PRIVATE)
+                    p.edit().putInt("dead_$id", p.getInt("dead_$id", 0) + 1).apply()
+                }
+                player.seekToNextMediaItem(); player.prepare(); player.playWhenReady = true
+            }
             // Stuck "buffering" for 20 s on a live stream -> reconnect.
             if (player.playWhenReady && bufferingSince > 0 &&
                 SystemClock.elapsedRealtime() - bufferingSince > 20_000
@@ -87,7 +109,11 @@ class PlaybackService : MediaSessionService() {
             override fun getMinimumLoadableRetryCount(dataType: Int): Int = Int.MAX_VALUE
         }
 
+        val load = androidx.media3.exoplayer.DefaultLoadControl.Builder()
+            .setBufferDurationsMs(15_000, 50_000, 1_000, 2_000)
+            .build()
         player = ExoPlayer.Builder(this)
+            .setLoadControl(load)
             .setMediaSourceFactory(DefaultMediaSourceFactory(http).setLoadErrorHandlingPolicy(policy))
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -120,6 +146,7 @@ class PlaybackService : MediaSessionService() {
                 // Changing station (next/prev/auto): reset retries and make sure the new one actually starts.
                 errorRetries = 0
                 handler.removeCallbacks(retryRun)
+                itemStartedAt = SystemClock.elapsedRealtime(); itemPlayed = false
                 if (item != null && wantPlay) {
                     if (!player.playWhenReady) player.playWhenReady = true
                     if (player.playbackState == Player.STATE_IDLE || player.playbackState == Player.STATE_ENDED) {
@@ -132,7 +159,15 @@ class PlaybackService : MediaSessionService() {
             override fun onPlaybackStateChanged(state: Int) {
                 AppLog.i("service", "state=$state")
                 bufferingSince = if (state == Player.STATE_BUFFERING) SystemClock.elapsedRealtime() else 0L
-                if (state == Player.STATE_READY) errorRetries = 0
+                loadingAudio = state == Player.STATE_BUFFERING
+                if (state == Player.STATE_READY) {
+                    errorRetries = 0
+                    if (!itemPlayed) {
+                        itemPlayed = true
+                        if (itemStartedAt > 0) AppLog.i("service", "started in ${SystemClock.elapsedRealtime() - itemStartedAt} ms")
+                        player.currentMediaItem?.mediaId?.let { getSharedPreferences("fg", Context.MODE_PRIVATE).edit().remove("dead_$it").apply() }
+                    }
+                }
                 // A live stream that "ends" means the server closed it: reconnect.
                 if (state == Player.STATE_ENDED && player.duration == C.TIME_UNSET && player.mediaItemCount > 0) {
                     player.seekToDefaultPosition()
