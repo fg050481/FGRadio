@@ -39,6 +39,7 @@ class PlaybackService : MediaSessionService() {
     private var bufferingSince = 0L
     /** True while the user wants sound (last explicit play/pause was "play"); survives station changes and errors. */
     private var wantPlay = false
+    private var lastIgnoredPause = 0L
     private val retryRun = Runnable {
         if (wantPlay && player.mediaItemCount > 0) {
             AppLog.i("service", "retry prepare")
@@ -150,7 +151,27 @@ class PlaybackService : MediaSessionService() {
             }
         })
 
-        session = MediaSession.Builder(this, player).build()
+        session = MediaSession.Builder(this, player).setCallback(object : MediaSession.Callback {
+            override fun onPlayerCommandRequest(session: MediaSession, controller: MediaSession.ControllerInfo, playerCommand: Int): Int {
+                val outside = controller.packageName != packageName
+                if (outside && (playerCommand == Player.COMMAND_PLAY_PAUSE || playerCommand == Player.COMMAND_STOP || playerCommand == Player.COMMAND_SEEK_TO_NEXT || playerCommand == Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM))
+                    AppLog.i("service", "command $playerCommand from ${controller.packageName} state=${player.playbackState} playWhenReady=${player.playWhenReady}")
+                // Car stereos / Bluetooth send play-pause on their own while a station is loading (no sound for a few seconds,
+                // e.g. after "next" or when the signal drops); that turned into a pause that never resumed. Ignore it while
+                // loading; a second press within 5 s still pauses, so a real pause from the car keeps working.
+                if (outside && (playerCommand == Player.COMMAND_PLAY_PAUSE || playerCommand == Player.COMMAND_STOP) && wantPlay && player.playWhenReady &&
+                    player.playbackState != Player.STATE_READY
+                ) {
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - lastIgnoredPause > 5_000) {
+                        lastIgnoredPause = now
+                        AppLog.w("service", "ignored play/pause from ${controller.packageName} while loading (state=${player.playbackState})")
+                        return androidx.media3.session.SessionResult.RESULT_INFO_SKIPPED
+                    }
+                }
+                return super.onPlayerCommandRequest(session, controller, playerCommand)
+            }
+        }).build()
         handler.postDelayed(watchdog, 5_000)
     }
 

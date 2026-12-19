@@ -53,6 +53,10 @@ import java.net.URLEncoder
 import kotlin.math.hypot
 import kotlin.math.pow
 
+/** Most stations handed to the player at once, and the ids of the whole list last started (kept while the app lives). */
+private const val QUEUE_MAX = 150
+private var queueIds: List<String> = emptyList()
+
 class MainActivity : Activity() {
 
     private val ui = Handler(Looper.getMainLooper())
@@ -282,9 +286,15 @@ class MainActivity : Activity() {
                 Player.STATE_BUFFERING -> if (c.playWhenReady) tr("LOADING…", "CARGANDO…") else tr("PAUSED", "PAUSA")
                 Player.STATE_READY -> if (c.playWhenReady) tr("● PLAYING", "● REPRODUCIENDO") else tr("PAUSED", "PAUSA")
                 else -> if (item == null) tr("STOPPED", "DETENIDO") else if (c.playWhenReady) tr("RECONNECTING…", "RECONECTANDO…") else tr("STOPPED", "DETENIDO")
-            } + (if (item != null && c.mediaItemCount > 1) "  ·  ${c.currentMediaItemIndex + 1}/${c.mediaItemCount}" else "")
+            } + (if (item != null && c.mediaItemCount > 1) "  ·  " + position(c) else "")
         )
         adapter.notifyDataSetChanged()
+    }
+
+    /** "4/416": the position in the whole list that was started, even though the player only holds part of it. */
+    private fun position(c: MediaController): String {
+        val i = queueIds.indexOf(c.currentMediaItem?.mediaId ?: "")
+        return if (i >= 0) "${i + 1}/${queueIds.size}" else "${c.currentMediaItemIndex + 1}/${c.mediaItemCount}"
     }
 
     private fun fmt(ms: Long): String {
@@ -394,7 +404,16 @@ class MainActivity : Activity() {
         return try { JSONObject(b).optString("url").takeIf { it.startsWith("http") }.also { AppLog.i("player", "fresh url for ${s.title}: ${it?.take(60)}") } } catch (e: Exception) { AppLog.w("player", "fresh url failed: $e"); null }
     }
 
-    private fun startItems(c: MediaController, list: List<Station>, index: Int, override: Map<String, String>) {
+    private fun startItems(c: MediaController, full: List<Station>, fullIndex: Int, override: Map<String, String>) {
+        // The player gets at most QUEUE_MAX stations around the chosen one (in list order, wrapping around). A whole region
+        // (400+ in Ontario) was sent to the car, the notification and the session on every change and made the app crash.
+        val list: List<Station>; val index: Int
+        if (full.size > QUEUE_MAX) {
+            val start = fullIndex - QUEUE_MAX / 3
+            list = (0 until QUEUE_MAX).map { full[Math.floorMod(start + it, full.size)] }
+            index = QUEUE_MAX / 3
+        } else { list = full; index = fullIndex }
+        queueIds = full.map { it.id }
         val items = list.map { s ->
             MediaItem.Builder()
                 .setMediaId(s.id)
