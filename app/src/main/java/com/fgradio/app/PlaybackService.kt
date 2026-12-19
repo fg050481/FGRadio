@@ -117,6 +117,7 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         AppLog.init(this, "PlaybackService")
+        FreezeWatch.start()
 
         player = newPlayer()
         player.addListener(listener)
@@ -275,6 +276,7 @@ class PlaybackService : MediaSessionService() {
         val pos = if (local) old.currentPosition else C.TIME_UNSET
         val shuffle = old.shuffleModeEnabled; val repeat = old.repeatMode; val volume = old.volume
         AppLog.w("service", "player hung ($why) -> new player, continuing item ${index + 1}/${items.size}")
+        AppLog.w("service", "player threads at that moment:\n" + FreezeWatch.playerThreads())
         old.removeListener(listener)
         val t0 = SystemClock.elapsedRealtime()
         try { old.release() } catch (e: Exception) { AppLog.w("service", "old player release: ${e.message}") }

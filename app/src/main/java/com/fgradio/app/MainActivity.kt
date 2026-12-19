@@ -160,7 +160,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         prefs = getSharedPreferences("fg", Context.MODE_PRIVATE)
         skin = prefs.getInt("skin", 0)
-        AppLog.init(this, "MainActivity")
+        AppLog.init(this, "MainActivity"); FreezeWatch.start()
         AppLog.i("ui", "onCreate skin=$skin recreated=${savedInstanceState != null} playing=${PlaybackService.audioSessionId != 0}")
         // The last run died: go back to the default skin so the app always opens, and tell the user.
         val crash = prefs.getString("crash", null)
