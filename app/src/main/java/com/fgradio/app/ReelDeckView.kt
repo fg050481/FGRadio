@@ -41,9 +41,14 @@ class ReelDeckView(ctx: Context) : ViewGroup(ctx), Deck {
 
     init { setWillNotDraw(false) }
 
+    /** Most height (px) it may take; 0 = no limit. */
+    var maxH = 0
+
     override fun onMeasure(wSpec: Int, hSpec: Int) {
-        val w = MeasureSpec.getSize(wSpec)
-        val h = (w * 0.80f).toInt()
+        // keeps its shape; if it would be taller than maxH, it is drawn smaller (and centred by its parent)
+        var w = MeasureSpec.getSize(wSpec)
+        var h = (w * 0.80f).toInt()
+        if (maxH in 1 until h) { h = maxH; w = (h / 0.80f).toInt() }
         setMeasuredDimension(w, h)
         fun ex(v: View, l: Float, t: Float, rr: Float, b: Float) =
             v.measure(MeasureSpec.makeMeasureSpec((w * (rr - l)).toInt(), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec((h * (b - t)).toInt(), MeasureSpec.EXACTLY))

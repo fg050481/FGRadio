@@ -51,6 +51,11 @@ private fun styleKeys(a: MainActivity, ctrl: LinearLayout, top: String, bottom: 
     }
 }
 
+/** Puts a fixed-shape deck view in the middle of the available width (used when it is drawn smaller than the screen). */
+private fun centered(a: MainActivity, v: View): FrameLayout = FrameLayout(a).apply {
+    addView(v, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+}
+
 object DefaultSkin : Skin {
     override val id = 0
     override fun title(es: Boolean) = if (es) "Predeterminado" else "Default"
@@ -76,12 +81,12 @@ object CassetteSkin : Skin {
     override fun build(a: MainActivity, v: PlayerViews, card: LinearLayout): Deck? {
         val th = a.th
         val ink = Color.parseColor("#2B3C8F") // blue pen on the index label
-        v.marq.setTextColor(ink); v.marq.textSize = 17f; v.marq.gravity = Gravity.CENTER; v.marq.typeface = Typeface.create("cursive", Typeface.NORMAL)
+        v.marq.setTextColor(ink); v.marq.textSize = 15f; v.marq.gravity = Gravity.CENTER; v.marq.typeface = Typeface.create("cursive", Typeface.NORMAL)
         v.song.setTextColor(Color.parseColor("#4A4A4A")); v.song.textSize = 11f; v.song.maxLines = 1; v.song.setPadding(0, 0, 0, 0); v.song.gravity = Gravity.CENTER
         multiline(v)
         v.time.textSize = 15f; v.time.minWidth = 0; v.time.gravity = Gravity.CENTER; v.time.setShadowLayer(8f, 0f, 0f, th.led2)
         v.stateTv.gravity = Gravity.CENTER; v.stateTv.setTextColor(Color.parseColor("#C9B48A")); v.stateTv.textSize = 10f
-        val cv = CassetteView(a)
+        val cv = CassetteView(a).apply { maxH = a.dp(165) }
         val label = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER }
         label.addView(v.marq, a.lp(fullLP(), wrapLP())); label.addView(v.song, a.lp(fullLP(), wrapLP()))
         val tbox = FrameLayout(a).apply { addView(v.time, FrameLayout.LayoutParams(-1, -1)) }
@@ -100,12 +105,12 @@ object CassetteSkin : Skin {
         }
         val rowC = LinearLayout(a).apply { gravity = Gravity.CENTER_VERTICAL }
         rowC.addView(mL, a.lp(a.dp(22), ViewGroup.LayoutParams.MATCH_PARENT, 0f, 0, 2, 4, 2))
-        rowC.addView(cv, a.lp(0, wrapLP(), 1f))
+        rowC.addView(centered(a, cv), a.lp(0, wrapLP(), 1f))
         rowC.addView(mR, a.lp(a.dp(22), ViewGroup.LayoutParams.MATCH_PARENT, 0f, 4, 2, 0, 2))
         card.addView(rowC, a.lp(fullLP(), wrapLP()))
         val strip = LinearLayout(a).apply { background = a.bg(th.lcd, 8, Color.BLACK, 2); setPadding(a.dp(6), a.dp(4), a.dp(6), a.dp(4)) }
-        strip.addView(v.viz, a.lp(fullLP(), a.dp(58)))
-        card.addView(strip, a.lp(fullLP(), wrapLP(), 0f, 0, 8))
+        strip.addView(v.viz, a.lp(fullLP(), a.dp(40)))
+        card.addView(strip, a.lp(fullLP(), wrapLP(), 0f, 0, 6))
         return deck
     }
     override fun styleControls(a: MainActivity, ctrl: LinearLayout, playBtn: TextView) {
@@ -125,7 +130,7 @@ object ReelSkin : Skin {
         multiline(v)
         v.time.textSize = 20f; v.time.minWidth = 0; v.time.gravity = Gravity.CENTER; v.time.setShadowLayer(10f, 0f, 0f, th.led2)
         v.stateTv.gravity = Gravity.CENTER; v.stateTv.textSize = 10f
-        val rv = ReelDeckView(a)
+        val rv = ReelDeckView(a).apply { maxH = a.dp(185) }
         rv.spectrum = { v.viz.real }
         val label = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(a.dp(4), 0, a.dp(4), 0) }
         label.addView(v.marq, a.lp(fullLP(), wrapLP())); label.addView(v.song, a.lp(fullLP(), wrapLP()))
@@ -133,10 +138,10 @@ object ReelSkin : Skin {
         val sbox = FrameLayout(a).apply { addView(v.stateTv, FrameLayout.LayoutParams(-1, -1)) }
         rv.labelBox = label; rv.timeBox = tbox; rv.stateBox = sbox
         rv.addView(label); rv.addView(tbox); rv.addView(sbox)
-        card.addView(rv, a.lp(fullLP(), wrapLP()))
+        card.addView(centered(a, rv), a.lp(fullLP(), wrapLP()))
         val strip = LinearLayout(a).apply { background = a.bg(th.lcd, 8, th.led2, 2); setPadding(a.dp(6), a.dp(4), a.dp(6), a.dp(4)) }
-        strip.addView(v.viz, a.lp(fullLP(), a.dp(58)))
-        card.addView(strip, a.lp(fullLP(), wrapLP(), 0f, 0, 8))
+        strip.addView(v.viz, a.lp(fullLP(), a.dp(40)))
+        card.addView(strip, a.lp(fullLP(), wrapLP(), 0f, 0, 6))
         return rv
     }
     override fun styleControls(a: MainActivity, ctrl: LinearLayout, playBtn: TextView) {
@@ -157,7 +162,7 @@ object RobotSkin : Skin {
         multiline(v)
         v.time.setTextColor(g); v.time.textSize = 14f; v.time.minWidth = 0; v.time.gravity = Gravity.CENTER; v.time.setShadowLayer(8f, 0f, 0f, Color.parseColor("#1FB58F"))
         v.stateTv.gravity = Gravity.CENTER; v.stateTv.setTextColor(Color.parseColor("#5BB8A2")); v.stateTv.textSize = 9f
-        val hv = RobotHeadView(a)
+        val hv = RobotHeadView(a).apply { maxH = a.dp(200) }
         hv.spectrum = { v.viz.real }
         val label = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(a.dp(4), 0, a.dp(4), 0) }
         label.addView(v.marq, a.lp(fullLP(), wrapLP())); label.addView(v.song, a.lp(fullLP(), wrapLP()))
@@ -165,10 +170,10 @@ object RobotSkin : Skin {
         val sbox = FrameLayout(a).apply { addView(v.stateTv, FrameLayout.LayoutParams(-1, -1)) }
         hv.labelBox = label; hv.timeBox = tbox; hv.stateBox = sbox
         hv.addView(label); hv.addView(tbox); hv.addView(sbox)
-        card.addView(hv, a.lp(fullLP(), wrapLP()))
+        card.addView(centered(a, hv), a.lp(fullLP(), wrapLP()))
         val strip = LinearLayout(a).apply { background = a.bg(a.th.lcd, 8, Color.parseColor("#2F6F63"), 2); setPadding(a.dp(6), a.dp(4), a.dp(6), a.dp(4)) }
-        strip.addView(v.viz, a.lp(fullLP(), a.dp(48)))
-        card.addView(strip, a.lp(fullLP(), wrapLP(), 0f, 0, 8))
+        strip.addView(v.viz, a.lp(fullLP(), a.dp(36)))
+        card.addView(strip, a.lp(fullLP(), wrapLP(), 0f, 0, 6))
         return hv
     }
     override fun styleControls(a: MainActivity, ctrl: LinearLayout, playBtn: TextView) {

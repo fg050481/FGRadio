@@ -43,9 +43,14 @@ class CassetteView(ctx: Context) : ViewGroup(ctx), Deck {
     private val TB = floatArrayOf(0.38f, 0.735f, 0.62f, 0.835f)
     private val SB = floatArrayOf(0.25f, 0.865f, 0.75f, 0.96f)
 
+    /** Most height (px) it may take; 0 = no limit. */
+    var maxH = 0
+
     override fun onMeasure(wSpec: Int, hSpec: Int) {
-        val w = MeasureSpec.getSize(wSpec)
-        val h = (w * 0.64f).toInt()
+        // keeps its shape; if it would be taller than maxH, it is drawn smaller (and centred by its parent)
+        var w = MeasureSpec.getSize(wSpec)
+        var h = (w * 0.64f).toInt()
+        if (maxH in 1 until h) { h = maxH; w = (h / 0.64f).toInt() }
         setMeasuredDimension(w, h)
         fun exact(v: View, a: FloatArray) =
             v.measure(MeasureSpec.makeMeasureSpec((w * (a[2] - a[0])).toInt(), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec((h * (a[3] - a[1])).toInt(), MeasureSpec.EXACTLY))
