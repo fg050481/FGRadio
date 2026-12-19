@@ -495,7 +495,7 @@ class MainActivity : Activity() {
         val n = StationDb.countFor(cc, genre)
         refreshTop()
         val few = if (stateOf(cc).isNotEmpty() && genre == null) 200 else 40 // provinces are read whole once per run
-        if (n < few && fetched.add(k) || n == 0) loadStations()
+        if (n < few && fetched.add(k) || n == 0) loadStations(manual = false) // opening the app / changing region: radio-browser only, as before
     }
 
     private fun parseStations(body: String): List<Station> {
@@ -576,7 +576,7 @@ class MainActivity : Activity() {
             val b = httpGet(Discovery.topPath(code, g)) ?: return@Thread
             val l = parseStations(b)
             if (l.isEmpty()) return@Thread
-            StationDb.offer(l); StationDb.save(this) // known ones get today's popularity; new ones wait for ↻ (50 at a time)
+            StationDb.add(l, System.currentTimeMillis()); StationDb.save(this)
             AppLog.i("discover", "top refreshed region='$code' genre=${g?.id} n=${l.size}")
             runOnUiThread { if (!isDestroyed && code == cc && g?.id == genre?.id) showFromDb() }
         }.start()
@@ -651,7 +651,8 @@ class MainActivity : Activity() {
     private var verifyShown = 0
 
     /** Each run asks the directory for different slices (next page, random, genres) and ADDS only stations not seen before. */
-    private fun loadStations() {
+    /** [manual] = the user tapped ↻ / search / + DISCOVER. Only then are the extra sources read (and their stations checked). */
+    private fun loadStations(manual: Boolean = true) {
         val my = ++reqId
         loading = true; dirty = false; styleRefresh()
         msg.visibility = View.VISIBLE; msg.text = tr("Discovering new stations…", "Descubriendo estaciones nuevas…")
@@ -667,7 +668,7 @@ class MainActivity : Activity() {
             // (it used to wait up to 30 s for one slow request, then fetch the extra sources one after the other)
             val ths = reqs.mapIndexed { i, r -> Thread { val b = httpGet(r.path); if (b != null) results[i] = parseStations(b) }.also { it.start() } }
             val country = ccOf(code)
-            val extras = if (country.length == 2 && q.isEmpty()) Sources.all.filter {
+            val extras = if (manual && country.length == 2 && q.isEmpty()) Sources.all.filter {
                 Sources.enabled(prefs, it) && System.currentTimeMillis() - prefs.getLong("${it.id}_$country", 0) >= Sources.DAY_MS } else emptyList()
             val extraRes = arrayOfNulls<Sources.Result>(extras.size)
             val extraThs = extras.mapIndexed { i, src -> Thread { extraRes[i] = Sources.fetch(src, country) }.also { it.start() } }
@@ -678,7 +679,8 @@ class MainActivity : Activity() {
             var late = 0
             for ((i, r) in reqs.withIndex()) { val l = results[i]; if (l != null) { reached = true; r.onDone(l.size); merged.addAll(l) } else if (ths[i].isAlive) late++ }
             var queued = 0
-            if (merged.isNotEmpty()) queued += StationDb.offer(merged) // radio-browser first, so its version of a station wins
+            // radio-browser (main source): added right away, no limit, no check — as it always was. Added first, so its version of a station wins.
+            if (merged.isNotEmpty()) added += StationDb.add(merged, startAt)
             for ((i, src) in extras.withIndex()) {
                 val r = extraRes[i]
                 if (r == null) { AppLog.w("source", "${src.id} cc=$country ${if (extraThs[i].isAlive) "too slow (next ↻ tries again)" else "unreachable"}"); continue }
@@ -694,10 +696,10 @@ class MainActivity : Activity() {
             val srcOrder = Sources.all.sortedBy { if (it === VerifiedSource) 0 else 1 } // verified streams before IPRD
             val rank2 = { st: Station -> srcOrder.indexOfFirst { it.owns(st) }.let { if (it < 0) 0 else it + 1 } }
             waiting = StationDb.pendingCount(want)
-            if (waiting > 0) reached = true
-            AppLog.i("discover", "queued=$queued waiting=$waiting (checked and added in the background, ${StationDb.PER_RUN} at most)")
+            if (!manual) waiting = 0 // automatic fetch: no extra-source checking
+            AppLog.i("discover", "radio-browser added=$added · extra sources queued=$queued waiting=$waiting (checked and added in the background, ${StationDb.PER_RUN} at most)")
             AppLog.i("discover", "run took ${System.currentTimeMillis() - startAt} ms (${reqs.size} directory requests, $late too slow, ${extras.size} extra sources)")
-            if (reached) { added += StationDb.add(merged, startAt); StationDb.save(this); prefs.edit().putLong("lastRun", startAt).apply() }
+            if (reached) { StationDb.save(this); prefs.edit().putLong("lastRun", startAt).apply() }
             runOnUiThread {
                 if (my != reqId) return@runOnUiThread
                 loading = false
