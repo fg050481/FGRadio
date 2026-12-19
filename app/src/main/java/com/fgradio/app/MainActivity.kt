@@ -527,10 +527,16 @@ class MainActivity : Activity() {
         if (ms > 100) AppLog.w("ui", "list refresh took $ms ms (${StationDb.size()} saved, ${radio.size} shown)") // the screen and the player wait meanwhile
     }
 
+    private val liveSearch = Runnable { if (!isFinishing) showFromDb() }
+    private fun hideKeyboard() {
+        (getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).hideSoftInputFromWindow(search.windowToken, 0)
+    }
+
     private fun showFromDbInner() {
-        val q = search.text.toString().trim().lowercase()
+        // search = instant filter over the stations already saved on the phone (no internet); ↻ is what finds new ones
+        val words = StationText.words(search.text.toString())
         val list = StationDb.all().filter { f ->
-            Sources.visible(prefs, f.s) && matchesRegion(f.s, cc) && matchesGenre(f.s, genre) && (q.isEmpty() || f.s.title.lowercase().contains(q) || f.s.tags.lowercase().contains(q) || f.s.country.lowercase().contains(q))
+            Sources.visible(prefs, f.s) && matchesRegion(f.s, cc) && matchesGenre(f.s, genre) && StationText.matches(f.s, words)
         }
         // Most popular music stations first, then news / talk / sports / religious, each group by popularity. Nothing is left out.
         // stations that gave no audio twice in a row (see PlaybackService) go to the end until they play again
@@ -543,7 +549,9 @@ class MainActivity : Activity() {
         updateFilterBar()
         if (!loading) {
             msg.visibility = if (radio.isEmpty() && tab == 0) View.VISIBLE else View.GONE
-            if (radio.isEmpty()) msg.text = tr("Nothing saved yet for this selection — tap ↻ to discover stations.", "Aún no hay nada guardado aquí — toca ↻ para descubrir estaciones.")
+            if (radio.isEmpty()) msg.text = if (words.isNotEmpty())
+                tr("No saved station matches “${search.text.toString().trim()}” here — tap ↻ to look for it in the online directory.", "Ninguna estación guardada coincide con “${search.text.toString().trim()}” aquí — toca ↻ para buscarla en el directorio online.")
+            else tr("Nothing saved yet for this selection — tap ↻ to discover stations.", "Aún no hay nada guardado aquí — toca ↻ para descubrir estaciones.")
         }
         adapter.notifyDataSetChanged(); treeAdapter.rebuild()
     }
@@ -932,10 +940,16 @@ class MainActivity : Activity() {
         searchRow = LinearLayout(this)
         search = edit(tr("Search station, genre or city…", "Buscar estación, género o ciudad…")).apply {
             imeOptions = EditorInfo.IME_ACTION_SEARCH
-            setOnEditorActionListener { _, a, _ -> if (a == EditorInfo.IME_ACTION_SEARCH) { showFromDb(); loadStations(); true } else false }
+            setOnEditorActionListener { _, a, _ -> if (a == EditorInfo.IME_ACTION_SEARCH) { showFromDb(); hideKeyboard(); true } else false }
+            // results update while typing (short pause so every key press doesn't redraw the list)
+            addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(e: android.text.Editable?) { ui.removeCallbacks(liveSearch); ui.postDelayed(liveSearch, 180) }
+            })
         }
         searchRow.addView(search, lp(0, dp(44), 1f))
-        searchRow.addView(button(tr("SEARCH", "BUSCAR"), 12f) { showFromDb(); loadStations() }, lp(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44), 0f, 6))
+        searchRow.addView(button(tr("SEARCH", "BUSCAR"), 12f) { showFromDb(); hideKeyboard() }, lp(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44), 0f, 6))
         refreshBtn = button("↻", 20f) { loadStations() }
         searchRow.addView(refreshBtn, lp(dp(46), dp(44), 0f, 6))
         pane.addView(searchRow)

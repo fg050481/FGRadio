@@ -182,7 +182,7 @@ fun matchesRegion(s: Station, key: String): Boolean {
     val state = normPlace(s.state)
     // A station whose state names another province/state isn't counted, even if a place word appears in its name.
     if (state.isNotBlank()) return places.any { state.contains(it) } || state == REGION_ABBR[key]
-    val text = normPlace(s.title + " " + s.tags)
+    val text = StationText.place(s)
     return places.any { text.contains(it) }
 }
 
@@ -230,3 +230,20 @@ fun spokenTier(s: Station): Int {
 val SILVER = Theme("Silver Hi-Fi", c(0xFF2B2F35), c(0xFF3A4048), c(0xFF9AA1A9), c(0xFF0A1030), c(0xFF8FB8FF), c(0xFF3D5FB0), c(0xFFEEF1F4), c(0xFFA3AAB2), c(0xFF4A515A))
 val STORM = Theme("Storm", c(0xFF070B1E), c(0xFF111A3A), c(0xFF3A4A80), c(0xFF000000), c(0xFFFFE14A), c(0xFFB39A1A), c(0xFFE8ECF5), c(0xFF8C96B8), c(0xFF262F55))
 val NEON_GRID = Theme("Neon Grid", c(0xFF010A04), c(0xFF04160A), c(0xFF1F7A3A), c(0xFF000000), c(0xFF39FF6A), c(0xFF149A3A), c(0xFFD8FFE2), c(0xFF6FA47E), c(0xFF0B2A14))
+
+
+/**
+ * Pre-computed, normalised text of every saved station (lower case, no accents, single spaces), worked out once per
+ * station and reused: searching and region filtering become plain substring checks over ready-made strings.
+ * A changed station is a new object (copy), so it simply gets a new entry; old ones are dropped when the cache grows.
+ */
+object StationText {
+    private val placeText = java.util.concurrent.ConcurrentHashMap<Station, String>()
+    private val searchText = java.util.concurrent.ConcurrentHashMap<Station, String>()
+    private fun trim(m: java.util.concurrent.ConcurrentHashMap<Station, String>) { if (m.size > 60_000) m.clear() }
+    fun place(s: Station): String = placeText[s] ?: normPlace(s.title + " " + s.tags).also { trim(placeText); placeText[s] = it }
+    fun search(s: Station): String = searchText[s] ?: normPlace(s.title + " " + s.tags + " " + s.country + " " + s.state).also { trim(searchText); searchText[s] = it }
+    /** Query words (normalised); a station matches when its text contains every word. */
+    fun words(q: String): List<String> = normPlace(q).trim().split(' ').filter { it.isNotEmpty() }
+    fun matches(s: Station, words: List<String>): Boolean { if (words.isEmpty()) return true; val t = search(s); return words.all { t.contains(it) } }
+}
