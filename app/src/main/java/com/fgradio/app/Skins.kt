@@ -1,6 +1,14 @@
 package com.fgradio.app
 
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorFilter
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PixelFormat
+import android.graphics.Shader
+import android.graphics.drawable.Drawable
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
@@ -32,7 +40,7 @@ interface Skin {
 }
 
 object Skins {
-    val all: List<Skin> by lazy { listOf(DefaultSkin, CassetteSkin, ReelSkin, RobotSkin) }
+    val all: List<Skin> by lazy { listOf(DefaultSkin, CassetteSkin, ReelSkin, RobotSkin, SilverSkin, StormSkin, NeonGridSkin) }
     fun byId(id: Int): Skin = all.firstOrNull { it.id == id } ?: DefaultSkin
 }
 
@@ -181,3 +189,136 @@ object RobotSkin : Skin {
         playBtn.setTextColor(Color.parseColor("#C0392B"))
     }
 }
+
+
+// ---------------------------------------------------------------- retro desktop-player skins
+/** Faceplate backgrounds drawn in code: brushed metal, a stormy night with lightning, a neon grid. */
+private class FaceplateDrawable(private val kind: Int, private val density: Float) : Drawable() {
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val path = Path()
+    override fun draw(c: Canvas) {
+        val b = bounds; val w = b.width().toFloat(); val h = b.height().toFloat(); val r = 12 * density
+        c.save(); c.translate(b.left.toFloat(), b.top.toFloat())
+        val clip = Path().apply { addRoundRect(0f, 0f, w, h, r, r, Path.Direction.CW) }
+        c.clipPath(clip)
+        when (kind) {
+            0 -> { // brushed silver
+                p.shader = LinearGradient(0f, 0f, 0f, h, intArrayOf(Color.parseColor("#F1F3F5"), Color.parseColor("#BFC4CA"), Color.parseColor("#DADEE2"), Color.parseColor("#A9AFB6")), floatArrayOf(0f, 0.45f, 0.55f, 1f), Shader.TileMode.CLAMP)
+                c.drawRect(0f, 0f, w, h, p); p.shader = null
+                val rnd = java.util.Random(7)
+                var y = 0f
+                while (y < h) { p.color = Color.argb(18 + rnd.nextInt(22), if (rnd.nextBoolean()) 255 else 0, if (rnd.nextBoolean()) 255 else 0, 255); p.strokeWidth = density * 0.6f; c.drawLine(0f, y, w, y, p); y += density * (1f + rnd.nextFloat() * 1.6f) }
+                p.style = Paint.Style.STROKE; p.strokeWidth = 2 * density; p.color = Color.parseColor("#80FFFFFF"); c.drawRoundRect(density, density, w - density, h - density, r, r, p)
+                p.style = Paint.Style.FILL
+            }
+            1 -> { // storm: night sky, clouds and lightning
+                p.shader = LinearGradient(0f, 0f, w, h, intArrayOf(Color.parseColor("#0B1030"), Color.parseColor("#22356E"), Color.parseColor("#0A0F26")), null, Shader.TileMode.CLAMP)
+                c.drawRect(0f, 0f, w, h, p); p.shader = null
+                val rnd = java.util.Random(42)
+                for (i in 0 until 14) { p.color = Color.argb(28, 150, 170, 230); c.drawCircle(rnd.nextFloat() * w, rnd.nextFloat() * h, (30 + rnd.nextFloat() * 60) * density, p) }
+                p.style = Paint.Style.STROKE; p.strokeCap = Paint.Cap.ROUND; p.strokeJoin = Paint.Join.ROUND
+                for (bolt in 0 until 2) {
+                    path.reset(); var x = w * (0.35f + bolt * 0.33f); var y = -4f; path.moveTo(x, y)
+                    while (y < h) { x += (rnd.nextFloat() - 0.5f) * 38 * density; y += (10 + rnd.nextFloat() * 18) * density; path.lineTo(x, y)
+                        if (rnd.nextFloat() < 0.25f) { path.moveTo(x, y); path.lineTo(x + (rnd.nextFloat() - 0.3f) * 40 * density, y + 22 * density); path.moveTo(x, y) } }
+                    p.color = Color.argb(70, 120, 160, 255); p.strokeWidth = 7 * density; c.drawPath(path, p)
+                    p.color = Color.argb(200, 225, 235, 255); p.strokeWidth = 1.6f * density; c.drawPath(path, p)
+                }
+                p.style = Paint.Style.FILL
+            }
+            else -> { // neon grid
+                c.drawColor(Color.parseColor("#020C05"))
+                p.color = Color.argb(40, 57, 255, 106); p.strokeWidth = density * 0.8f
+                val step = 14 * density
+                var x = 0f; while (x < w) { c.drawLine(x, 0f, x, h, p); x += step }
+                var y = 0f; while (y < h) { c.drawLine(0f, y, w, y, p); y += step }
+                p.color = Color.argb(22, 0, 0, 0); y = 0f; while (y < h) { c.drawRect(0f, y, w, y + density, p); y += 3 * density }
+                p.shader = android.graphics.RadialGradient(w * 0.5f, h * 0.45f, w * 0.6f, Color.argb(60, 57, 255, 106), Color.TRANSPARENT, Shader.TileMode.CLAMP)
+                c.drawRect(0f, 0f, w, h, p); p.shader = null
+                p.style = Paint.Style.STROKE; p.strokeWidth = 1.5f * density; p.color = Color.parseColor("#39FF6A"); c.drawRoundRect(density, density, w - density, h - density, r, r, p)
+                p.style = Paint.Style.FILL
+            }
+        }
+        c.restore()
+    }
+    override fun setAlpha(alpha: Int) {}
+    override fun setColorFilter(cf: ColorFilter?) {}
+    @Deprecated("Deprecated in Java") override fun getOpacity() = PixelFormat.TRANSLUCENT
+}
+
+/** Shared layout of the three retro skins: a title strip, a time window + a title window, and the spectrum below. */
+private abstract class RetroSkin(
+    override val id: Int, private val en: String, private val es: String, private val kind: Int,
+    private val label: String, private val labelColor: String, private val lineColor: String,
+    private val timeColor: String, private val textColor: String, private val subColor: String, private val windowEdge: String,
+    private val font: Typeface,
+) : Skin {
+    override fun title(es: Boolean) = if (es) this.es else en
+    override fun build(a: MainActivity, v: PlayerViews, card: LinearLayout): Deck? {
+        val plate = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; background = FaceplateDrawable(kind, a.resources.displayMetrics.density); setPadding(a.dp(10), a.dp(6), a.dp(10), a.dp(10)) }
+        // title strip:  ═══ LABEL ═══
+        val bar = LinearLayout(a).apply { gravity = Gravity.CENTER_VERTICAL }
+        fun line() = View(a).apply { background = GradientDrawable().apply { setColor(Color.parseColor(lineColor)); cornerRadius = a.dp(2).toFloat() } }
+        bar.addView(line(), a.lp(0, a.dp(3), 1f))
+        bar.addView(TextView(a).apply { text = label; textSize = 11f; letterSpacing = 0.25f; typeface = Typeface.create(font, Typeface.BOLD); setTextColor(Color.parseColor(labelColor)); setPadding(a.dp(10), 0, a.dp(10), 0) })
+        bar.addView(line(), a.lp(0, a.dp(3), 1f))
+        plate.addView(bar, a.lp(fullLP(), wrapLP(), 0f, 0, 0, 0, 6))
+        fun window() = LinearLayout(a).apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_VERTICAL
+            background = GradientDrawable().apply { setColor(a.th.lcd); cornerRadius = a.dp(4).toFloat(); setStroke(a.dp(2), Color.parseColor(windowEdge)) }
+            setPadding(a.dp(8), a.dp(4), a.dp(8), a.dp(4))
+        }
+        val row = LinearLayout(a)
+        val tw = window()
+        v.time.setTextColor(Color.parseColor(timeColor)); v.time.textSize = 24f; v.time.minWidth = 0; v.time.gravity = Gravity.CENTER
+        v.time.typeface = Typeface.create(font, Typeface.BOLD); v.time.setShadowLayer(10f, 0f, 0f, Color.parseColor(timeColor))
+        v.stateTv.setTextColor(Color.parseColor(subColor)); v.stateTv.textSize = 9f; v.stateTv.gravity = Gravity.CENTER; v.stateTv.typeface = font
+        tw.addView(v.time, a.lp(fullLP(), wrapLP())); tw.addView(v.stateTv, a.lp(fullLP(), wrapLP()))
+        row.addView(tw, a.lp(a.dp(112), fullLP(), 0f, 0, 0, 6))
+        val iw = window()
+        v.marq.setTextColor(Color.parseColor(textColor)); v.marq.textSize = 14f; v.marq.typeface = Typeface.create(font, Typeface.BOLD); v.marq.gravity = Gravity.START
+        v.song.setTextColor(Color.parseColor(subColor)); v.song.textSize = 11f; v.song.setPadding(0, a.dp(2), 0, 0); v.song.gravity = Gravity.START; v.song.typeface = font
+        multiline(v)
+        iw.addView(v.marq, a.lp(fullLP(), wrapLP())); iw.addView(v.song, a.lp(fullLP(), wrapLP()))
+        row.addView(iw, a.lp(0, a.dp(58), 1f))
+        plate.addView(row, a.lp(fullLP(), a.dp(58)))
+        val strip = LinearLayout(a).apply { background = GradientDrawable().apply { setColor(a.th.lcd); cornerRadius = a.dp(4).toFloat(); setStroke(a.dp(2), Color.parseColor(windowEdge)) }; setPadding(a.dp(6), a.dp(4), a.dp(6), a.dp(4)) }
+        strip.addView(v.viz, a.lp(fullLP(), a.dp(40)))
+        plate.addView(strip, a.lp(fullLP(), wrapLP(), 0f, 0, 6))
+        card.addView(plate, a.lp(fullLP(), wrapLP()))
+        return null
+    }
+}
+
+/** Brushed-aluminium hi-fi: chrome keys, deep-blue display. */
+private object SilverSkinImpl : RetroSkin(4, "Silver hi-fi 💿", "Hi-fi plateado 💿", 0, "FG · HI-FI", "#4A5058", "#8E959D",
+    "#CFE0FF", "#FFFFFF", "#8FB8FF", "#5A6068", Typeface.SANS_SERIF) {
+    override val theme: Theme? get() = SILVER
+    override fun styleControls(a: MainActivity, ctrl: LinearLayout, playBtn: TextView) {
+        styleKeys(a, ctrl, "#F6F8FA", "#A4AAB1", "#6E747B", "#23272C", 20)
+        playBtn.setTextColor(Color.parseColor("#2D5BD0"))
+    }
+}
+val SilverSkin: Skin get() = SilverSkinImpl
+
+/** Late-90s desktop player on a stormy night: pixel-green display, yellow spectrum, bevelled grey keys. */
+private object StormSkinImpl : RetroSkin(5, "Storm 90s ⚡", "Tormenta 90s ⚡", 1, "FGRADIO ⚡", "#E8ECF5", "#C9B23A",
+    "#5CFF5C", "#7CFC00", "#B8C4E8", "#3A4A80", Typeface.MONOSPACE) {
+    override val theme: Theme? get() = STORM
+    override fun styleControls(a: MainActivity, ctrl: LinearLayout, playBtn: TextView) {
+        styleKeys(a, ctrl, "#A3AABD", "#4A5064", "#14182A", "#F0F3FA", 3)
+        playBtn.setTextColor(Color.parseColor("#5CFF5C"))
+    }
+}
+val StormSkin: Skin get() = StormSkinImpl
+
+/** Green-on-black neon grid with scanlines. */
+private object NeonGridSkinImpl : RetroSkin(6, "Neon grid 🟩", "Rejilla neón 🟩", 2, "FG//GRID", "#39FF6A", "#149A3A",
+    "#39FF6A", "#B6FFC8", "#39FF6A", "#1F7A3A", Typeface.MONOSPACE) {
+    override val theme: Theme? get() = NEON_GRID
+    override fun styleControls(a: MainActivity, ctrl: LinearLayout, playBtn: TextView) {
+        styleKeys(a, ctrl, "#0F3A1C", "#03140A", "#39FF6A", "#B6FFC8", 4)
+        playBtn.setTextColor(Color.parseColor("#39FF6A"))
+    }
+}
+val NeonGridSkin: Skin get() = NeonGridSkinImpl

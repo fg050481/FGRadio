@@ -225,3 +225,8 @@ fun spokenTier(s: Station): Int {
     val hay = (s.tags + "," + s.title).lowercase()
     return if (SPOKEN.any { hay.contains(it) }) 1 else 0
 }
+
+// Retro desktop-player skins (original designs inspired by 2000s PC media players)
+val SILVER = Theme("Silver Hi-Fi", c(0xFF2B2F35), c(0xFF3A4048), c(0xFF9AA1A9), c(0xFF0A1030), c(0xFF8FB8FF), c(0xFF3D5FB0), c(0xFFEEF1F4), c(0xFFA3AAB2), c(0xFF4A515A))
+val STORM = Theme("Storm", c(0xFF070B1E), c(0xFF111A3A), c(0xFF3A4A80), c(0xFF000000), c(0xFFFFE14A), c(0xFFB39A1A), c(0xFFE8ECF5), c(0xFF8C96B8), c(0xFF262F55))
+val NEON_GRID = Theme("Neon Grid", c(0xFF010A04), c(0xFF04160A), c(0xFF1F7A3A), c(0xFF000000), c(0xFF39FF6A), c(0xFF149A3A), c(0xFFD8FFE2), c(0xFF6FA47E), c(0xFF0B2A14))
