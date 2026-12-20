@@ -1145,6 +1145,7 @@ class MainActivity : Activity() {
         // The special skins (cassette, reel, robot…) get the decorations of the current season.
         val deco = th.deco.ifEmpty { if (skin != 0) THEMES[seasonTheme()].deco else "" }
         if (deco.isNotEmpty() && prefs.getBoolean("deco", true)) frame.addView(DecoView(this, deco))
+        Glow.apply(frame, resources.displayMetrics.density) // neon glow over the whole screen (nothing moves)
         setContentView(frame)
         selectTab(0)
         styleRefresh()
@@ -1300,6 +1301,7 @@ class MainActivity : Activity() {
         row.addView(carPlay, lp(0, dp(84), 1.4f, 4, 0, 4))
         row.addView(button("⏭", 34f) { controller?.let { skipNext(it) } }, lp(0, dp(84), 1f, 4))
         box.addView(row)
+        Glow.apply(box, resources.displayMetrics.density)
         d.setContentView(box)
         d.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         d.setOnDismissListener { vizViews.remove(cv); car = null; carSong = null; carStation = null; carPlay = null; carClock = null }
