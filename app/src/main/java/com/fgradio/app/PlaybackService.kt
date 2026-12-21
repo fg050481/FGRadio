@@ -1,6 +1,8 @@
 package com.fgradio.app
 
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.media.audiofx.Equalizer
 import android.os.Handler
 import android.os.Looper
@@ -124,7 +126,7 @@ class PlaybackService : MediaSessionService() {
         audioSessionId = player.audioSessionId
         setupEq(audioSessionId)
 
-        session = MediaSession.Builder(this, player).setCallback(object : MediaSession.Callback {
+        session = MediaSession.Builder(this, player).setSessionActivity(openAppIntent()).setCallback(object : MediaSession.Callback {
             override fun onPlayerCommandRequest(session: MediaSession, controller: MediaSession.ControllerInfo, playerCommand: Int): Int {
                 // Only the app's own screen carries the "fg_ui" hint. Bluetooth / car buttons can arrive under our own
                 // package name (the system passes them through our media session), so the package name can't be trusted.
@@ -336,5 +338,13 @@ class PlaybackService : MediaSessionService() {
         }
         session = null
         super.onDestroy()
+    }
+
+    // Tapping the player in the notification area (or on the lock screen) brings the app back to the front.
+    private fun openAppIntent(): PendingIntent {
+        val open = Intent(this, MainActivity::class.java)
+            .setAction(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        return PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 }
