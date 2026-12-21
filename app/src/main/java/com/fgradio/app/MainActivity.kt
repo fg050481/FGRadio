@@ -526,6 +526,25 @@ class MainActivity : Activity() {
         c.play()
     }
 
+    /**
+     * ⏮ / ⏭ from the app: the station next to the one playing IN THE LIST AS IT IS NOW. The player's own queue is a copy
+     * made when playback started; the list changes after that (new stations found, refreshed), so its "next" drifted away
+     * from the list on screen. Songs (MP3) keep the player's own order (shuffle / repeat).
+     */
+    private fun stepStation(dir: Int) {
+        val c = controller ?: return
+        val id = c.currentMediaItem?.mediaId
+        val list = when (playingTab) { 0 -> radio; 1 -> favs; 2 -> files; else -> urls }
+        val i = if (id == null) -1 else list.indexOfFirst { it.id == id }
+        if (i < 0 || list[i].local || list.size < 2) {
+            if (dir > 0) skipNext(c) else if (c.mediaItemCount > 0) c.seekToPreviousMediaItem()
+            return
+        }
+        val j = Math.floorMod(i + dir, list.size)
+        AppLog.i("player", "${if (dir > 0) "next" else "previous"} in the list on screen: ${list[j].title} (${j + 1}/${list.size}, was ${i + 1})")
+        playList(list, j)
+    }
+
     /** Next station: wraps around at the end and always leaves the player prepared and playing. */
     private fun skipNext(c: MediaController) {
         if (c.mediaItemCount == 0) return
@@ -986,12 +1005,12 @@ class MainActivity : Activity() {
             text = label; contentDescription = label; gravity = Gravity.CENTER; setTextColor(th.txt)
             background = bg(th.btn, 10, th.edge); isClickable = true; setOnClickListener { f() }
         }.also { ctrl.addView(it, lp(0, dp(40), 1f, 3, 6, 3)) }
-        cb(IconKey.PREV, "⏮") { controller?.let { if (it.mediaItemCount > 0) it.seekToPreviousMediaItem() } }
+        cb(IconKey.PREV, "⏮") { stepStation(-1) }
         playBtn = cb(IconKey.PLAY, "▶") { playOnly() }
         playBtn.setTextColor(th.led)
         pauseBtn = cb(IconKey.PAUSE, "⏸") { controller?.pause() }
         cb(IconKey.STOP, "⏹") { controller?.stop() }
-        cb(IconKey.NEXT, "⏭") { controller?.let { skipNext(it) } }
+        cb(IconKey.NEXT, "⏭") { stepStation(1) }
         try { Skins.byId(skin).styleControls(this, ctrl, playBtn) } catch (t: Throwable) { AppLog.e("skin", "styleControls failed", t) }
         keyLit = playBtn.currentTextColor; keyDim = pauseBtn.currentTextColor
         card.addView(ctrl)
@@ -1295,10 +1314,10 @@ class MainActivity : Activity() {
         vizViews.add(cv)
         box.addView(cv, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(110), 0f, 0, 0, 0, 10))
         val row = LinearLayout(this)
-        row.addView(button("⏮", 34f) { controller?.let { if (it.mediaItemCount > 0) it.seekToPreviousMediaItem() } }, lp(0, dp(84), 1f, 0, 0, 4))
+        row.addView(button("⏮", 34f) { stepStation(-1) }, lp(0, dp(84), 1f, 0, 0, 4))
         carPlay = button(if (controller?.isPlaying == true) "⏸" else "▶", 38f) { togglePlay() }.apply { setTextColor(th.led) }
         row.addView(carPlay, lp(0, dp(84), 1.4f, 4, 0, 4))
-        row.addView(button("⏭", 34f) { controller?.let { skipNext(it) } }, lp(0, dp(84), 1f, 4))
+        row.addView(button("⏭", 34f) { stepStation(1) }, lp(0, dp(84), 1f, 4))
         box.addView(row)
         d.setContentView(box)
         d.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
