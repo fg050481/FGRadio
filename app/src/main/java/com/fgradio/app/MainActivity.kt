@@ -1095,13 +1095,14 @@ class MainActivity : Activity() {
             })
         }
         searchRow.addView(search, lp(0, dp(44), 1f))
+        // small SEARCH button, right next to the (wide) search box
+        searchRow.addView(button(tr("SEARCH", "BUSCAR"), 10f) { showFromDb(); hideKeyboard() }, lp(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44), 0f, 5))
         // ✕ empties the search box and drops the genre filter, so the whole list for this region shows again
-        searchRow.addView(button("✕", 15f) { clearSearch() }, lp(dp(42), dp(44), 0f, 6))
-        searchRow.addView(button(tr("SEARCH", "BUSCAR"), 12f) { showFromDb(); hideKeyboard() }, lp(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44), 0f, 6))
+        searchRow.addView(button("✕", 15f) { clearSearch() }, lp(dp(40), dp(44), 0f, 5))
         // 🎲 plays a random station (different each time)
-        searchRow.addView(button("🎲", 17f) { playRandom() }, lp(dp(46), dp(44), 0f, 6))
+        searchRow.addView(button("🎲", 16f) { playRandom() }, lp(dp(44), dp(44), 0f, 5))
         refreshBtn = button("↻", 20f) { loadStations() }
-        searchRow.addView(refreshBtn, lp(dp(46), dp(44), 0f, 6))
+        searchRow.addView(refreshBtn, lp(dp(44), dp(44), 0f, 5))
         pane.addView(searchRow)
 
         // one scrolling line: countries · | · genres (saves a row for the station list)
