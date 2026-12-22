@@ -11,8 +11,8 @@ android {
         applicationId = "com.fgradio.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 37
-        versionName = "4.3"
+        versionCode = 38
+        versionName = "4.4"
     }
 
     buildTypes {

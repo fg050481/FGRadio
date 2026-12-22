@@ -660,6 +660,36 @@ class MainActivity : Activity() {
         adapter.notifyDataSetChanged(); treeAdapter.rebuild()
     }
 
+    /** ✕ button: empty the search box and remove any genre filter, then show the full list for the region again. */
+    private fun clearSearch() {
+        val hadGenre = genre != null
+        search.setText("")
+        if (hadGenre) { genre = null; prefs.edit().putString("genre", "").apply(); buildGenres() }
+        showFromDb()
+        if (hadGenre) autoFetch()
+        hideKeyboard()
+    }
+
+    private var lastRandomId = ""
+    /** 🎲 button: play a random radio station, different from the previous random pick. */
+    private fun playRandom() {
+        if (tab != 0) selectTab(0)
+        if (radio.isEmpty()) showFromDb()
+        val pool = radio
+        if (pool.isEmpty()) {
+            msg.visibility = View.VISIBLE
+            msg.text = tr("No stations here yet — tap ↻ to discover some first.", "Aún no hay estaciones aquí — toca ↻ para descubrir algunas.")
+            return
+        }
+        // avoid repeating the last one, unless there is only a single station to choose from
+        val choices = if (pool.size > 1) pool.filter { it.id != lastRandomId } else pool
+        val pick = choices[(Math.random() * choices.size).toInt().coerceIn(0, choices.size - 1)]
+        lastRandomId = pick.id
+        val idx = pool.indexOfFirst { it.id == pick.id }.coerceAtLeast(0)
+        AppLog.i("random", "random station: ${pick.title} (${idx + 1}/${pool.size})")
+        playList(pool, idx)
+    }
+
     private fun updateFilterBar() {
         if (!::filterBar.isInitialized) return
         val g = genre
@@ -1065,7 +1095,11 @@ class MainActivity : Activity() {
             })
         }
         searchRow.addView(search, lp(0, dp(44), 1f))
+        // ✕ empties the search box and drops the genre filter, so the whole list for this region shows again
+        searchRow.addView(button("✕", 15f) { clearSearch() }, lp(dp(42), dp(44), 0f, 6))
         searchRow.addView(button(tr("SEARCH", "BUSCAR"), 12f) { showFromDb(); hideKeyboard() }, lp(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44), 0f, 6))
+        // 🎲 plays a random station (different each time)
+        searchRow.addView(button("🎲", 17f) { playRandom() }, lp(dp(46), dp(44), 0f, 6))
         refreshBtn = button("↻", 20f) { loadStations() }
         searchRow.addView(refreshBtn, lp(dp(46), dp(44), 0f, 6))
         pane.addView(searchRow)
