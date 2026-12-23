@@ -191,6 +191,7 @@ function play(list, i){
   const st = list[i]; S.nowId = st.id;
   let url = st.url;
   if(location.protocol==='https:' && url.startsWith('http://')) url = 'https://'+url.slice(7);
+  vizOn = false;              // freeze bars until the stream actually plays
   audio.src = url;
   audio.play().catch(()=>{});
   setNow(st, 'connecting');
@@ -214,9 +215,12 @@ function playRandom(){
 function nowStation(){ const l=S.playingList; return l? l.find(x=>x.id===S.nowId) : null; }
 function isLocal(st){ return !!st && st.local; }
 
+// vizOn is true only while audio is really coming through — not while buffering/loading.
 audio.addEventListener('playing', ()=>{ vizOn=true; const st=nowStation(); if(st) setNow(st, isLocal(st)?'playing':'live'); });
 audio.addEventListener('pause',   ()=>{ vizOn=false; const st=nowStation(); if(st && audio.getAttribute('src')) setNow(st,'paused'); });
-audio.addEventListener('waiting', ()=>{ const st=nowStation(); if(st) setNow(st,'loading'); });
+audio.addEventListener('waiting', ()=>{ vizOn=false; const st=nowStation(); if(st) setNow(st,'loading'); });
+audio.addEventListener('stalled', ()=>{ vizOn=false; });
+audio.addEventListener('ended',   ()=>{ vizOn=false; });
 audio.addEventListener('error',   ()=>{ vizOn=false; const st=nowStation(); if(!st) return;
   const http = st.url.startsWith('http://');
   setNow(st, (http && location.protocol==='https:') ? 'blocked' : 'streamerr'); });
@@ -373,7 +377,7 @@ function render(){
     const sub = st.local ? t('local')
       : [st.country, st.bitrate?st.bitrate+'k':'', (st.tags||'').split(',').slice(0,2).join(', ')].filter(Boolean).join(' · ');
     li.innerHTML=`
-      <div class="ico">${st.logo?`<img src="${st.logo}" style="width:100%;height:100%;border-radius:9px;object-fit:cover" onerror="this.replaceWith(document.createTextNode('📻'))">`:'📻'}</div>
+      <div class="ico">${st.logo?`<img src="${st.logo}" loading="lazy" decoding="async" style="width:100%;height:100%;border-radius:9px;object-fit:cover" onerror="this.replaceWith(document.createTextNode('📻'))">`:'📻'}</div>
       <div class="meta"><div class="rtitle">${esc(st.title)}</div><div class="rsub">${esc(sub)}</div></div>
       ${st.local?'':`<div class="star${isFav(st.id)?' on':''}">${isFav(st.id)?'★':'☆'}</div>`}`;
     li.querySelector('.meta').onclick=()=> play(list,i);
@@ -433,15 +437,29 @@ function colColor(frac){ // bottom green -> mid yellow -> top orange
   if(frac<0.5){ const x=frac/0.5; return `rgb(${Math.round(61+194*x)},255,${Math.round(94-20*x)})`; }
   const x=(frac-0.5)/0.5; return `rgb(255,${Math.round(255-130*x)},${Math.round(74-30*x)})`;
 }
+// beat engine: columns pulse together on a beat, with per-column variation, so the
+// bars read as moving "to the music" — and sit flat the moment playback stops/buffers.
+let beat=0, beatT=0, energy=0;
+function stepLevels(){
+  const playing = vizOn && !audio.paused;
+  if(playing){
+    energy += ((0.5+Math.random()*0.5) - energy)*0.03;
+    if(--beatT<=0){ beat=1; beatT = 7+Math.floor(Math.random()*14); } else beat*=0.80;
+    for(let i=0;i<COLS;i++){
+      const n = Math.random();
+      tgt[i] = Math.min(1, 0.10 + beat*0.75*(0.35+0.65*n) + energy*0.30*n);
+    }
+  } else {
+    for(let i=0;i<COLS;i++) tgt[i]=0.015;
+  }
+  const ease = playing ? 0.40 : 0.18;
+  for(let i=0;i<COLS;i++) lev[i]+=(tgt[i]-lev[i])*ease;
+}
 function drawViz(){
   requestAnimationFrame(drawViz);
   if(!cv.width) resizeViz();
   const w=cv.width, h=cv.height; cx.clearRect(0,0,w,h);
-  for(let i=0;i<COLS;i++){
-    if(vizOn){ if(Math.random()<0.25) tgt[i]=0.15+Math.random()*0.85; }
-    else tgt[i]=0.02;
-    lev[i]+=(tgt[i]-lev[i])*0.22;
-  }
+  stepLevels();
   const bw=w/COLS;
   if(VMODES[vmode]==='Bars' || VMODES[vmode]==='Mirror'){
     const mirror=VMODES[vmode]==='Mirror';
