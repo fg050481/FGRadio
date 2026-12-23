@@ -165,9 +165,16 @@ function isLocal(st){ return !!st && st.local; }
 // transport buttons
 document.querySelectorAll('.tb').forEach(b=> b.onclick = ()=>{
   const k=b.dataset.k;
-  if(k==='play'){ if(audio.src) audio.play(); }
+  if(k==='play'){
+    if(audio.getAttribute('src')) audio.play().catch(()=>{});
+    else { // resumed after Stop: replay the last station
+      const l=S.playingList, i = l ? l.findIndex(x=>x.id===S.nowId) : -1;
+      if(i>=0) play(l, i);
+    }
+  }
   else if(k==='pause') audio.pause();
-  else if(k==='stop'){ audio.pause(); audio.removeAttribute('src'); audio.load(); S.nowId=null; vizOn=false; setNow(null,'',false); render(); }
+  else if(k==='stop'){ audio.pause(); audio.removeAttribute('src'); audio.load(); vizOn=false;
+    const st=nowStation(); if(st) setNow(st,'Stopped',false); render(); } // keep nowId so Play / pin still work
   else if(k==='next') step(1);
   else if(k==='prev') step(-1);
 });
