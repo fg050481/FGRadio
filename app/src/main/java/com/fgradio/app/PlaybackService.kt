@@ -146,6 +146,14 @@ class PlaybackService : MediaSessionService() {
                         return androidx.media3.session.SessionResult.RESULT_INFO_SKIPPED
                     }
                 }
+                // STOP is the one command that really means stop: drop the "play wanted" intent and cancel any
+                // pending reconnect, so the watchdog / retry / dead-stream logic doesn't start it up again.
+                // Everything else (errors, dead streams, buffering) still keeps trying, which the user likes.
+                if (playerCommand == Player.COMMAND_STOP) {
+                    wantPlay = false
+                    handler.removeCallbacks(retryRun)
+                    handler.removeCallbacks(deadCheck)
+                }
                 return super.onPlayerCommandRequest(session, controller, playerCommand)
             }
         }).build()

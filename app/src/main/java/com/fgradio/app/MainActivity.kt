@@ -221,6 +221,19 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
+    // The on-screen ticker (clock, volume, progress) only matters while the screen shows the app.
+    // Running it every 500 ms in the background made getStreamVolume block for seconds on this ROM;
+    // stopping it there removes those freezes. Playback keeps going in the service regardless.
+    override fun onStart() {
+        super.onStart()
+        ui.removeCallbacks(ticker); ui.post(ticker)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        ui.removeCallbacks(ticker)
+    }
+
     // Back = send to background; the service keeps playing.
     @Suppress("OVERRIDE_DEPRECATION")
     override fun onBackPressed() {
@@ -1274,7 +1287,7 @@ class MainActivity : Activity() {
     /** Keeps the bar in step with the phone's volume buttons too. */
     private fun syncVolume() {
         if (!::volSeek.isInitialized || volDragging) return
-        val v = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+        val v = try { audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) } catch (t: Throwable) { return }
         if (volSeek.progress != v) volSeek.progress = v
         volLabel.text = "${v * 100 / volSeek.max.coerceAtLeast(1)}%"
     }
@@ -1508,15 +1521,25 @@ class MainActivity : Activity() {
         if (genre == null) scrollToChip(chipsScroll, chipsRow, QUICK.indexOfFirst { it.first == cc }.coerceAtLeast(0))
         for ((code, name) in QUICK) {
             val on = code == cc
-            chipsRow.addView(tv(name, 12f, if (on) Color.WHITE else th.txt).apply {
+            val count = StationDb.countFor(code, null) // stations saved for this country (all genres)
+            val chip = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
                 background = bg(if (on) th.led2 else th.lcd, 16, if (on) th.led else th.edge)
-                setPadding(dp(12), dp(7), dp(12), dp(7))
+                setPadding(dp(12), dp(5), dp(12), dp(5))
+                isClickable = true
                 setOnClickListener {
                     cc = code; prefs.edit().putString("cc", cc).apply(); buildChips()
                     showFromDb()
                     autoFetch() // new region: fetch its first stations right away
                 }
-            }, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 0, 6))
+                addView(tv(name, 12f, if (on) Color.WHITE else th.txt))
+                // station total under the name, in small type
+                addView(tv(if (count > 0) count.toString() else "–", 9f, if (on) Color.WHITE else th.mut).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                })
+            }
+            chipsRow.addView(chip, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 0, 6))
         }
     }
 
