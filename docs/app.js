@@ -111,6 +111,10 @@ $('#langBtn').onclick = ()=>{ lang = lang==='en'?'es':'en'; localStorage.setItem
 setInterval(()=>{ $('#clock').textContent = new Date().toLocaleTimeString(); }, 1000);
 $('#clock').textContent = new Date().toLocaleTimeString();
 
+// keep only real https logos — drops "", "null", http (mixed-content) so they never
+// become failing image requests that flood the console.
+function httpsLogo(u){ return (typeof u==='string' && /^https:\/\/\S+/i.test(u) && u!=='null') ? u : ''; }
+
 // ---- radio-browser ----
 const PAGE = 300;
 async function fetchStations(cc, genreId, q, offset){
@@ -132,7 +136,7 @@ async function fetchStations(cc, genreId, q, offset){
     out.push({
       id:o.stationuuid, title:o.name?.trim()||'(no name)', url,
       country:o.country||'', cc:(o.countrycode||'').toUpperCase(), state:o.state||'',
-      bitrate:o.bitrate||0, tags:o.tags||'', logo:o.favicon||'',
+      bitrate:o.bitrate||0, tags:o.tags||'', logo:httpsLogo(o.favicon),
       pop:(o.clickcount||0)+(o.votes||0),
     });
   }
