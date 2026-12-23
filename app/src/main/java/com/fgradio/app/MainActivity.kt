@@ -1302,6 +1302,19 @@ class MainActivity : Activity() {
             return
         }
         if (switchTab && tab != playingTab && (tab >= 4 || shown().none { it.id == id })) selectTab(playingTab)
+        // The pin always finds what's playing, wherever you are: if it's a radio station that this list
+        // isn't showing (you moved to another country, genre or search), jump to its own country and drop
+        // the filters so it appears.
+        if (switchTab && playingTab == 0 && tab == 0 && shown().none { it.id == id }) {
+            val st = StationDb.all().firstOrNull { it.s.id == id }?.s
+            if (st != null) {
+                val key = QUICK.map { it.first }.firstOrNull { it.isNotEmpty() && matchesRegion(st, it) } ?: ""
+                if (cc != key) { cc = key; prefs.edit().putString("cc", cc).apply() }
+                if (genre != null) { genre = null; prefs.edit().putString("genre", "").apply() }
+                if (search.text.isNotEmpty()) search.setText("")
+                buildChips(); buildGenres(); showFromDb()
+            }
+        }
         if (tab == 5) {
             val i = treeAdapter.reveal(id)
             if (i >= 0) treeList.smoothScrollToPositionFromTop(i, dp(40), 250)
@@ -1309,7 +1322,7 @@ class MainActivity : Activity() {
         }
         if (tab >= 4) return
         val i = shown().indexOfFirst { it.id == id }
-        if (i >= 0) listView.smoothScrollToPositionFromTop(i, dp(40), 250)
+        if (i >= 0) { val at = i; ui.post { listView.smoothScrollToPositionFromTop(at, dp(40), 250) } }
         else if (switchTab) Toast.makeText(this, tr("This station isn't in this list", "Esta estación no está en esta lista"), Toast.LENGTH_SHORT).show()
     }
 
