@@ -48,7 +48,8 @@ const T = {
     emptyradio:'Pick a country or search a station.', emptyfav:'No favourites yet. Tap ☆ on a station to save it.',
     emptymp3:'Tap ＋ ADD MUSIC to play files from this device.', emptyurls:'Paste any stream URL and save it.',
     foot:'FGRadio web · stations from radio-browser.info · http-only streams are blocked by the browser on this page',
-    allg:'🎵 All', countries:'Countries', genres:'Genres', local:'Local file' },
+    allg:'🎵 All', countries:'Countries', genres:'Genres', local:'Local file',
+    moren:'more stations', nomore:'No more stations for this filter.' },
   es:{ searchph:'Buscar estación, género o ciudad…', search:'BUSCAR', save:'+ GUARDAR', test:'▶ PROBAR',
     addmusic:'＋ AGREGAR', uname:'Nombre de la estación (opcional)',
     playing:'REPRODUCIENDO', live:'EN VIVO', paused:'Pausado', stopped:'Detenido', connecting:'Conectando…', loading:'Cargando…',
@@ -61,7 +62,8 @@ const T = {
     emptyradio:'Elige un país o busca una estación.', emptyfav:'Aún no tienes favoritas. Toca ☆ en una estación.',
     emptymp3:'Toca ＋ AGREGAR para reproducir archivos del dispositivo.', emptyurls:'Pega la URL de cualquier stream y guárdala.',
     foot:'FGRadio web · estaciones de radio-browser.info · el navegador bloquea los streams http en esta página',
-    allg:'🎵 Todos', countries:'Países', genres:'Géneros', local:'Archivo local' },
+    allg:'🎵 Todos', countries:'Países', genres:'Géneros', local:'Archivo local',
+    moren:'estaciones más', nomore:'No hay más estaciones para este filtro.' },
 };
 let lang = localStorage.getItem('fg_lang') || (navigator.language||'en').slice(0,2);
 if(!T[lang]) lang = 'en';
@@ -72,7 +74,7 @@ const S = {
   tab:'radio', cc: localStorage.getItem('fg_cc') ?? 'US', genre:'', q:'',
   radio:[], favs:[], urls:[], files:[],
   playingList:null, playingTab:'radio', nowId:null, nowState:'live', lastRandom:null,
-  cache:{}, countryCount:{},
+  cache:{}, countryCount:{}, page:0,
 };
 const $ = s => document.querySelector(s);
 const audio = $('#audio');
@@ -110,8 +112,10 @@ setInterval(()=>{ $('#clock').textContent = new Date().toLocaleTimeString(); }, 
 $('#clock').textContent = new Date().toLocaleTimeString();
 
 // ---- radio-browser ----
-async function fetchStations(cc, genreId, q){
-  const p = new URLSearchParams({hidebroken:'true', order:'clickcount', reverse:'true', limit:'300'});
+const PAGE = 300;
+async function fetchStations(cc, genreId, q, offset){
+  const p = new URLSearchParams({hidebroken:'true', order:'clickcount', reverse:'true', limit:String(PAGE)});
+  if(offset) p.set('offset', String(offset));
   if(ccOf(cc)) p.set('countrycode', ccOf(cc));
   if(stateOf(cc)) p.set('state', stateOf(cc));
   const g = GENRES.find(x=>x[0]===genreId);
@@ -136,19 +140,36 @@ async function fetchStations(cc, genreId, q){
   return out;
 }
 
-async function loadRadio(force){
+let loadingMore = false;
+async function loadRadio(force, more){
   const key = `${S.cc}|${S.genre}|${S.q}`;
-  if(!force && S.cache[key]){ S.radio = S.cache[key]; render(); return; }
-  setMsg(t('loadingdir'));
+  if(!more && !force && S.cache[key]){ S.radio = S.cache[key]; S.page = Math.ceil(S.radio.length/PAGE); render(); return; }
+  if(more){
+    if(loadingMore) return;
+    loadingMore = true; setMsg(null); toast(t('loadingdir'));
+  } else {
+    S.page = 0; setMsg(t('loadingdir'));
+  }
   try{
-    const list = await fetchStations(S.cc, S.genre, S.q);
+    const offset = more ? S.page * PAGE : 0;
+    const batch = await fetchStations(S.cc, S.genre, S.q, offset);
+    let list;
+    if(more){
+      const seen = new Set(S.radio.map(s=>s.id));
+      const add = batch.filter(s=>!seen.has(s.id));
+      list = [...S.radio, ...add];
+      S.page += 1;
+      toast(add.length ? `+${add.length} ${t('moren')}` : t('nomore'));
+    } else {
+      list = batch; S.page = 1;
+    }
     S.cache[key] = list; S.radio = list;
     S.countryCount[S.cc] = list.length;
     renderCountryChips(); render();
     if(!list.length) setMsg(t('nofound'));
   }catch(e){
-    setMsg(t('dirfail')+' ('+e.message+').');
-  }
+    if(more) toast(t('dirfail')); else setMsg(t('dirfail')+' ('+e.message+').');
+  }finally{ loadingMore = false; }
 }
 
 // ---- current list shown in the pane ----
@@ -367,7 +388,13 @@ $('#search').addEventListener('input', e=>{ clearTimeout(searchTimer);
 $('#searchBtn').onclick=()=>{ S.q=$('#search').value.trim(); loadRadio(true); };
 $('#clearBtn').onclick=()=>{ $('#search').value=''; S.q=''; S.genre=''; renderGenreChips(); loadRadio(false); };
 $('#randomBtn').onclick=playRandom;
-$('#refreshBtn').onclick=()=> loadRadio(true);
+$('#refreshBtn').onclick=()=> loadRadio(false, true);   // ↻ = find more stations
+// infinite scroll: load more when the list nears the bottom
+$('#list').addEventListener('scroll', e=>{
+  if(S.tab!=='radio' || loadingMore) return;
+  const el=e.target;
+  if(el.scrollTop + el.clientHeight >= el.scrollHeight - 80) loadRadio(false, true);
+});
 
 // ---- URLs ----
 function addUrl(test){
