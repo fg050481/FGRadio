@@ -28,10 +28,10 @@ body{
 .hbtn{background:var(--btn);border:1px solid var(--edge);color:var(--txt);border-radius:10px;padding:6px 10px;font-size:16px;cursor:pointer}
 
 /* panels */
-.panel{background:var(--panel);border:1px solid var(--edge);border-radius:14px;padding:10px}
+.panel{background:var(--panel);border:1px solid var(--edge);border-radius:14px;padding:8px}
 
-/* player screen (the LCD) */
-.screen{background:var(--lcd);border:1px solid var(--edge);border-radius:10px;padding:10px;display:flex;gap:10px;height:clamp(120px,20vh,170px)}
+/* player screen (the LCD) — compact so the station list gets more room */
+.screen{background:var(--lcd);border:1px solid var(--edge);border-radius:10px;padding:8px;display:flex;gap:10px;height:clamp(84px,13vh,120px)}
 .screen-left{flex:1;display:flex;flex-direction:column;min-width:0}
 .logo-live{display:flex;flex-direction:column;align-items:flex-start;line-height:1}
 .live-ico{color:#ff4d4d;font-size:22px;text-shadow:0 0 10px #ff4d4d}
@@ -44,17 +44,20 @@ body{
 .now-sub{color:var(--led2);font-size:12px;margin-top:4px}
 .now-sub .dot{color:var(--led)}
 .now-sub .dot.off{color:var(--mut)}
-.now-logo{margin-top:auto;width:64px;height:64px;border-radius:12px;object-fit:cover;background:#fff2;display:none}
+.now-logo{margin-top:auto;width:52px;height:52px;border-radius:12px;object-fit:cover;background:#fff2;display:none}
 
-/* transport */
-.transport{display:flex;gap:6px;margin-top:10px}
-.tb{flex:1;background:linear-gradient(#444b5e,#2b3040);border:1px solid var(--edge);color:var(--txt);
-  border-radius:10px;padding:12px 0;font-size:20px;cursor:pointer}
-.tb:active{transform:translateY(1px)}
-.tb.lit{color:var(--led);border-color:var(--led);box-shadow:0 0 8px var(--led2) inset}
+/* transport — raised buttons with a real pressed/pushed feel */
+.transport{display:flex;gap:6px;margin-top:6px}
+.tb{flex:1;background:linear-gradient(#4a5165,#2b3040);border:1px solid var(--edge);color:var(--txt);
+  border-radius:10px;padding:10px 0;font-size:19px;cursor:pointer;
+  box-shadow:0 2px 0 #11131b,0 3px 5px #0006;transition:transform .05s,box-shadow .05s,background .1s}
+.tb:active{transform:translateY(3px);box-shadow:0 0 0 #11131b,inset 0 2px 6px #0008;background:linear-gradient(#3a4053,#242838)}
+/* .lit = this control is the current state (e.g. Play stays pushed-in while playing) */
+.tb.lit{color:var(--led);border-color:var(--led);transform:translateY(3px);
+  background:linear-gradient(#1b3a24,#0f2417);box-shadow:0 0 10px var(--led2) inset,0 0 8px var(--led2)}
 
 /* volume */
-.volrow{display:flex;align-items:center;gap:8px;margin-top:10px}
+.volrow{display:flex;align-items:center;gap:8px;margin-top:6px}
 .vico{font-size:16px}
 #vol{flex:1;accent-color:var(--led)}
 #volLabel{min-width:42px;text-align:right;color:var(--mut)}

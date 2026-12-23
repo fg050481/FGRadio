@@ -236,9 +236,22 @@ function scrollToPlaying(){
   else toast(t('notinlist'));
 }
 
+// which transport button stays pushed-in for a given state
+function litKey(stateKey){
+  if(['playing','live','loading','connecting'].includes(stateKey)) return 'play';
+  if(stateKey==='paused') return 'pause';
+  if(stateKey==='stopped') return 'stop';
+  return null;
+}
+function setTransport(stateKey){
+  const lit = litKey(stateKey);
+  document.querySelectorAll('.tb').forEach(b=> b.classList.toggle('lit', b.dataset.k===lit));
+}
+
 // ---- now-playing header (with n/total position, like the app) ----
 function setNow(st, stateKey){
   S.nowState = stateKey;
+  setTransport(st ? stateKey : null);
   const title = $('#nowTitle'), txt=$('#stateTxt'), dot=$('#stateDot'),
         lico=$('#liveWrap').querySelector('.live-ico'), ltxt=$('#liveTxt'), logo=$('#nowLogo');
   if(!st){
