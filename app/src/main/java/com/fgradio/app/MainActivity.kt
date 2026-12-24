@@ -1773,6 +1773,13 @@ class MainActivity : Activity() {
             presetIdx = -1; saveEq(e); buildEq()
         }, lp(0, dp(42), 1f, 3))
         eqPane.addView(head, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 0, 0, 8))
+        // HD Enhance (POC): optional layer on top of your current sound; OFF creates nothing (no perf impact).
+        val hdOn = prefs.getBoolean("hdOn", false)
+        eqPane.addView(button(if (hdOn) "✨ HD ENHANCE: ON" else "✨ HD ENHANCE: OFF", 13f) {
+            val n = !prefs.getBoolean("hdOn", false); prefs.edit().putBoolean("hdOn", n).apply()
+            PlaybackService.applyHd(PlaybackService.audioSessionId, n); buildEq()
+        }, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(44), 0f, 0, 0, 0, 4))
+        eqPane.addView(tv(tr("Keeps your current sound and adds loudness, fuller bass, wider stereo and extra clarity. Turn off for the original.", "Mantiene tu sonido actual y agrega volumen, más graves, estéreo más amplio y más claridad. Apágalo para el original."), 11f, th.mut).apply { setPadding(dp(4), 0, dp(4), dp(8)) })
         for (b in 0 until e.numberOfBands.toInt()) {
             val hz = e.getCenterFreq(b.toShort()) / 1000
             val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }

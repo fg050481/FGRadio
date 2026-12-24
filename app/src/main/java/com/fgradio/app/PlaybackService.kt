@@ -3,7 +3,12 @@ package com.fgradio.app
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.media.audiofx.BassBoost
+import android.media.audiofx.DynamicsProcessing
 import android.media.audiofx.Equalizer
+import android.media.audiofx.LoudnessEnhancer
+import android.media.audiofx.Virtualizer
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -32,6 +37,53 @@ class PlaybackService : MediaSessionService() {
     companion object {
         @Volatile var audioSessionId: Int = 0
         @Volatile var equalizer: Equalizer? = null
+
+        // --- HD Enhance (optional). Nothing is created unless HD is ON, so OFF = zero overhead. ---
+        @Volatile var loudness: LoudnessEnhancer? = null
+        @Volatile var bass: BassBoost? = null
+        @Volatile var virt: Virtualizer? = null
+        @Volatile var dynamics: DynamicsProcessing? = null
+
+        fun releaseHd() {
+            try { loudness?.release() } catch (e: Exception) {}
+            try { bass?.release() } catch (e: Exception) {}
+            try { virt?.release() } catch (e: Exception) {}
+            try { dynamics?.release() } catch (e: Exception) {}
+            loudness = null; bass = null; virt = null; dynamics = null
+        }
+
+        /** Build (on) or tear down (off) the HD effect chain on the given audio session. Safe to call anytime. */
+        fun applyHd(id: Int, on: Boolean) {
+            releaseHd()
+            if (!on || id == 0) return
+            // These run in the device audio DSP, so they add negligible CPU/battery when enabled.
+            try { LoudnessEnhancer(id).apply { setTargetGain(500); enabled = true }.also { loudness = it } } catch (e: Exception) {}
+            try { BassBoost(0, id).apply { if (strengthSupported) setStrength(450); enabled = true }.also { bass = it } } catch (e: Exception) {}
+            try { Virtualizer(0, id).apply { if (strengthSupported) setStrength(500); enabled = true }.also { virt = it } } catch (e: Exception) {}
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                try {
+                    val ch = 2
+                    val cfg = DynamicsProcessing.Config.Builder(
+                        DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION, ch,
+                        false, 0,   // no pre-EQ
+                        false, 0,   // no multiband compressor (keep it light)
+                        true, 2,    // post-EQ: 2 bands (low pass-through + high-shelf for "air")
+                        true        // limiter (clean loudness, no clipping)
+                    ).build()
+                    val dp = DynamicsProcessing(0, id, cfg)
+                    for (c in 0 until ch) {
+                        val lo = dp.getPostEqBandByChannelIndex(c, 0); lo.setEnabled(true); lo.setCutoffFrequency(6000f); lo.setGain(0f)
+                        dp.setPostEqBandByChannelIndex(c, 0, lo)
+                        val hi = dp.getPostEqBandByChannelIndex(c, 1); hi.setEnabled(true); hi.setCutoffFrequency(6000f); hi.setGain(4.5f)
+                        dp.setPostEqBandByChannelIndex(c, 1, hi)
+                        val lim = dp.getLimiterByChannelIndex(c); lim.setEnabled(true); lim.setThreshold(-1f); lim.setRatio(8f); lim.setPostGain(0f)
+                        dp.setLimiterByChannelIndex(c, lim)
+                    }
+                    dp.enabled = true
+                    dynamics = dp
+                } catch (e: Exception) { dynamics = null }
+            }
+        }
         /** True while a station is starting or re-buffering: logo downloads wait so the stream gets the bandwidth. */
         @Volatile var loadingAudio = false
         /** A newly chosen station that gives no audio within this time (while online) is skipped. */
@@ -125,6 +177,7 @@ class PlaybackService : MediaSessionService() {
         player.addListener(listener)
         audioSessionId = player.audioSessionId
         setupEq(audioSessionId)
+        refreshHd(audioSessionId)
 
         session = MediaSession.Builder(this, player).setSessionActivity(openAppIntent()).setCallback(object : MediaSession.Callback {
             override fun onPlayerCommandRequest(session: MediaSession, controller: MediaSession.ControllerInfo, playerCommand: Int): Int {
@@ -207,6 +260,7 @@ class PlaybackService : MediaSessionService() {
             override fun onAudioSessionIdChanged(id: Int) {
                 audioSessionId = id
                 setupEq(id)
+                refreshHd(id)
             }
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
@@ -300,6 +354,7 @@ class PlaybackService : MediaSessionService() {
         session?.player = p
         audioSessionId = p.audioSessionId
         setupEq(audioSessionId)
+        refreshHd(audioSessionId)
         wantPlay = true
         p.prepare()
         p.playWhenReady = true
@@ -329,6 +384,12 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    /** Apply the saved HD setting to this audio session (creates the chain only if HD is on). */
+    private fun refreshHd(id: Int) {
+        val on = getSharedPreferences("fg", Context.MODE_PRIVATE).getBoolean("hdOn", false)
+        applyHd(id, on)
+    }
+
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
 
     // Swiping the app away keeps the radio playing; if it is paused, shut the service down.
@@ -340,6 +401,7 @@ class PlaybackService : MediaSessionService() {
         handler.removeCallbacksAndMessages(null)
         try { equalizer?.release() } catch (e: Exception) { }
         equalizer = null
+        releaseHd()
         session?.run {
             player.release()
             release()
