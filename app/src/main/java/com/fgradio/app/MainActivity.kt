@@ -315,11 +315,19 @@ class MainActivity : Activity() {
         val local = uri != null && uri.scheme != "http" && uri.scheme != "https"
         // songs from the phone: "Artist – Title" + "Album (year) · genre · MP3 · 128 kbps · 44 kHz · stereo" + cover art (read from the file)
         val info = if (local) songInfoFor(uri.toString()) else null
-        val songText = if (info != null) info.line() else if (now.isNotEmpty() && now != station) now else ""
+        val st = if (!local && item != null) stationFor(item.mediaId) else null
+        // radio "now playing" detail line: bitrate · votes · state (shown when no live song title is coming through)
+        val radioDetail = if (st != null) listOf(
+            if (st.bitrate > 0) "${st.bitrate}k" else "",
+            if (st.votes > 0) "👍 ${st.votes}" else "",
+            st.state
+        ).filter { it.isNotEmpty() }.joinToString("  ·  ") else ""
+        val icy = if (now.isNotEmpty() && now != station) now else ""
+        val songText = if (info != null) info.line()
+            else listOf(icy, radioDetail).filter { it.isNotEmpty() }.joinToString("  ·  ")
         val stationText = if (station.isEmpty()) tr("FGRADIO — search a station or open your MP3s", "FGRADIO — busca una estación o abre tus MP3")
             else if (info != null && info.artist.isNotEmpty()) "${info.artist} – ${info.title.ifEmpty { station }}" else station
         // picture in the display: the song's cover, or the station's logo (small), or its flag when there's no logo
-        val st = if (!local && item != null) stationFor(item.mediaId) else null
         val art = info?.art ?: if (st != null) logoFor(st) else null
         val badge = if (art == null && item != null && !local) (st?.cc?.takeIf { it.length == 2 }?.let { flag(it) } ?: "📻") else null
         for (v in vizViews) { v.artFaint = info?.art != null; if (v.art !== art) v.art = art; if (v.badge != badge) v.badge = badge }
@@ -629,7 +637,8 @@ class MainActivity : Activity() {
                     o.optString("stationuuid"), o.optString("name").trim().ifEmpty { tr("Unnamed", "Sin nombre") }, url,
                     o.optString("country"), o.optString("countrycode"), o.optInt("bitrate"),
                     o.optString("tags").split(",").map { it.trim() }.filter { it.isNotEmpty() }.take(8).joinToString(", "),
-                    false, o.optString("state").trim(), popularity(o), o.optString("favicon").trim()
+                    false, o.optString("state").trim(), popularity(o), o.optString("favicon").trim(),
+                    votes = o.optInt("votes").coerceAtLeast(0)
                 ))
             }
         } catch (e: Exception) { }
@@ -660,7 +669,8 @@ class MainActivity : Activity() {
         // sort keys are worked out once per station (not on every comparison)
         class K(val f: StationDb.Found, val dead: Boolean, val tier: Int, val title: String)
         val keyed = list.map { K(it, prefs.getInt("dead_${it.s.id}", 0) >= 2, spokenTier(it.s), it.s.title.lowercase()) }
-        val sorted = keyed.sortedWith(compareBy<K>({ it.dead }, { it.tier }, { -it.f.s.pop }, { it.title })).map { it.f }
+        // Most popular on top always (directory clicks + votes), dead-twice streams sink to the bottom; title breaks ties.
+        val sorted = keyed.sortedWith(compareBy<K>({ it.dead }, { -it.f.s.pop }, { it.title })).map { it.f }
         radio = sorted.map { it.s }.toMutableList()
         newIds = if (lastRun > 0) list.filter { it.at >= lastRun }.mapTo(HashSet()) { it.s.id } else emptySet()
         updateFilterBar()
@@ -1842,7 +1852,7 @@ class MainActivity : Activity() {
             row.addView(cell, lp(dp(42), dp(38)))
             val col = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
             col.addView(tv(s.title, 15f, if (current) th.led else th.txt).apply { isSingleLine = true; ellipsize = TextUtils.TruncateAt.END })
-            val sub = (if (tab == 0 && isNewStation(s.id)) "🆕 " else "") + (if (s.country.isNotEmpty()) s.country else "") + (if (s.bitrate > 0) " · ${s.bitrate}k" else "") + (if (s.tags.isNotEmpty()) " · ${s.tags}" else "")
+            val sub = (if (tab == 0 && isNewStation(s.id)) "🆕 " else "") + (if (s.country.isNotEmpty()) s.country else "") + (if (s.bitrate > 0) " · ${s.bitrate}k" else "") + (if (s.votes > 0) " · 👍${s.votes}" else "") + (if (s.tags.isNotEmpty()) " · ${s.tags}" else "")
             col.addView(tv(sub, 11f, th.mut).apply { isSingleLine = true; ellipsize = TextUtils.TruncateAt.END })
             row.addView(col, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             val delTab = tab == 2 || tab == 3

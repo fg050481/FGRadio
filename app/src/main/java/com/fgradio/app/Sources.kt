@@ -71,7 +71,8 @@ object VerifiedSource : ExtraSource("vrs", "Verified Radio Streams",
             val g = o.optJSONArray("genre")
             val tags = (0 until (g?.length() ?: 0)).map { g!!.optString(it).lowercase(Locale.ROOT) }.filter { it.isNotEmpty() }.take(8).joinToString(", ")
             out.add(Station("$id-" + hash(stream), name, stream, country, cc, o.optInt("bitrate"), tags, false,
-                o.optString("state").let { if (it == "null") "" else it.trim() }, o.optInt("votes").coerceIn(0, 999)))
+                o.optString("state").let { if (it == "null") "" else it.trim() }, o.optInt("votes").coerceIn(0, 999),
+                votes = o.optInt("votes").coerceAtLeast(0)))
         }
         return out
     }

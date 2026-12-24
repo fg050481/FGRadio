@@ -99,6 +99,11 @@ class PlaybackService : MediaSessionService() {
     private var bufferingSince = 0L
     /** True while the user wants sound (last explicit play/pause was "play"); survives station changes and errors. */
     private var wantPlay = false
+    // Cheap snapshot of the player, kept up to date from its callbacks, so the 2 s watchdog never has to call
+    // player.currentMediaItem / getPlaybackState — those walk the (huge) media timeline and were freezing the UI thread.
+    private var curItem: MediaItem? = null
+    private var curState: Int = Player.STATE_IDLE
+    private var curPwr = false
     private var lastIgnoredPause = 0L
     /** When the current station was chosen and whether it has played yet (a dead stream never reaches READY). */
     private var itemStartedAt = 0L
@@ -141,20 +146,19 @@ class PlaybackService : MediaSessionService() {
 
     private val watchdog = object : Runnable {
         override fun run() {
-            // Read the player's state once per tick (these getters walk the media timeline, which is costly
-            // with a large playlist) and never let a slow/throwing read kill the loop or hang the thread.
             try {
+                // Nothing to watch while the user isn't asking for sound (stopped/paused): skip all work.
+                // This alone stops the background freezes, since the tick did heavy player reads every 2 s.
+                if (!wantPlay) return
+                // Use the cached snapshot (updated from player callbacks) — never the timeline-walking getters.
                 val now = SystemClock.elapsedRealtime()
-                val item = player.currentMediaItem
+                val item = curItem
                 val scheme = item?.localConfiguration?.uri?.scheme
                 val isHttp = scheme?.startsWith("http") == true
                 val local = scheme != null && !isHttp
-                val playWhenReady = player.playWhenReady
-                val state = player.playbackState
-                val count = player.mediaItemCount
                 val title = item?.mediaMetadata?.title
 
-                if (playWhenReady && bufferingSince > 0) {
+                if (curPwr && bufferingSince > 0) {
                     val stuck = now - bufferingSince
                     if (local && stuck > 4_000) {
                         // a song on the phone opens in well under a second: 4 s "loading" means the player itself is hung
@@ -168,8 +172,8 @@ class PlaybackService : MediaSessionService() {
                 }
                 // Safety net: the user wants playback but the player is parked in IDLE/ENDED with nothing scheduled -> restart it.
                 // (only for radio: a playlist that reached its end has simply finished)
-                if (wantPlay && count > 0 && isHttp &&
-                    (state == Player.STATE_IDLE || state == Player.STATE_ENDED) &&
+                if (isHttp && item != null &&
+                    (curState == Player.STATE_IDLE || curState == Player.STATE_ENDED) &&
                     !handler.hasCallbacks(retryRun)
                 ) {
                     AppLog.w("service", "watchdog: stopped while play wanted -> restarting")
@@ -286,10 +290,12 @@ class PlaybackService : MediaSessionService() {
                 // car / headphones disconnected: that is a real stop, don't let the watchdog start it again on the phone speaker later
                 else if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY) wantPlay = false
                 else if (playWhenReady) wantPlay = true
+                curPwr = playWhenReady
                 AppLog.i("service", "playWhenReady=$playWhenReady reason=$reason wantPlay=$wantPlay")
             }
 
             override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
+                curItem = item   // cache for the watchdog (avoids the costly getCurrentMediaItem)
                 // Changing station (next/prev/auto): reset retries and make sure the new one actually starts.
                 errorRetries = 0
                 handler.removeCallbacks(retryRun)
@@ -305,6 +311,7 @@ class PlaybackService : MediaSessionService() {
             }
 
             override fun onPlaybackStateChanged(state: Int) {
+                curState = state   // cache for the watchdog (avoids getPlaybackState on the timeline)
                 AppLog.i("service", "state=$state")
                 bufferingSince = if (state == Player.STATE_BUFFERING) SystemClock.elapsedRealtime() else 0L
                 loadingAudio = state == Player.STATE_BUFFERING
@@ -367,6 +374,7 @@ class PlaybackService : MediaSessionService() {
         p.addListener(listener)
         p.shuffleModeEnabled = shuffle; p.repeatMode = repeat; p.volume = volume
         p.setMediaItems(items, index, pos)
+        curItem = items[index]; curState = Player.STATE_IDLE; curPwr = true
         bufferingSince = 0L; stallStrikes = 0; itemStartedAt = now; itemPlayed = false
         session?.player = p
         audioSessionId = p.audioSessionId
