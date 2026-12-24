@@ -1777,7 +1777,9 @@ class MainActivity : Activity() {
         val hdOn = prefs.getBoolean("hdOn", false)
         eqPane.addView(button(if (hdOn) "✨ HD ENHANCE: ON" else "✨ HD ENHANCE: OFF", 13f) {
             val n = !prefs.getBoolean("hdOn", false); prefs.edit().putBoolean("hdOn", n).apply()
-            PlaybackService.applyHd(PlaybackService.audioSessionId, n); buildEq()
+            val id = PlaybackService.audioSessionId
+            Thread { PlaybackService.applyHd(id, n) }.start()   // build/tear down effects off the UI thread
+            buildEq()
         }, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(44), 0f, 0, 0, 0, 4))
         eqPane.addView(tv(tr("Keeps your current sound and adds loudness, fuller bass, wider stereo and extra clarity. Turn off for the original.", "Mantiene tu sonido actual y agrega volumen, más graves, estéreo más amplio y más claridad. Apágalo para el original."), 11f, th.mut).apply { setPadding(dp(4), 0, dp(4), dp(8)) })
         for (b in 0 until e.numberOfBands.toInt()) {

@@ -52,7 +52,9 @@ class PlaybackService : MediaSessionService() {
             loudness = null; bass = null; virt = null; dynamics = null
         }
 
-        /** Build (on) or tear down (off) the HD effect chain on the given audio session. Safe to call anytime. */
+        /** Build (on) or tear down (off) the HD effect chain on the given audio session. Safe to call anytime.
+         *  Synchronized so a UI toggle and a service callback can't race; call it off the main thread. */
+        @Synchronized
         fun applyHd(id: Int, on: Boolean) {
             releaseHd()
             if (!on || id == 0) return
@@ -139,32 +141,47 @@ class PlaybackService : MediaSessionService() {
 
     private val watchdog = object : Runnable {
         override fun run() {
-            val now = SystemClock.elapsedRealtime()
-            val local = player.currentMediaItem?.localConfiguration?.uri?.scheme?.startsWith("http") == false
-            if (player.playWhenReady && bufferingSince > 0) {
-                val stuck = now - bufferingSince
-                if (local && stuck > 4_000) {
-                    // a song on the phone opens in well under a second: 4 s "loading" means the player itself is hung
-                    rebuildPlayer("song '${player.currentMediaItem?.mediaMetadata?.title}' loading for ${stuck / 1000} s")
-                } else if (!local && stuck > 20_000) {
-                    // stuck "buffering" for 20 s on a live stream -> reconnect; if that didn't help either, the player is hung
-                    stallStrikes++
-                    if (stallStrikes >= 2) rebuildPlayer("station '${player.currentMediaItem?.mediaMetadata?.title}' loading for ${stuck / 1000} s after a reconnect")
-                    else { AppLog.w("service", "loading for ${stuck / 1000} s -> reconnect"); bufferingSince = now; player.prepare() }
+            // Read the player's state once per tick (these getters walk the media timeline, which is costly
+            // with a large playlist) and never let a slow/throwing read kill the loop or hang the thread.
+            try {
+                val now = SystemClock.elapsedRealtime()
+                val item = player.currentMediaItem
+                val scheme = item?.localConfiguration?.uri?.scheme
+                val isHttp = scheme?.startsWith("http") == true
+                val local = scheme != null && !isHttp
+                val playWhenReady = player.playWhenReady
+                val state = player.playbackState
+                val count = player.mediaItemCount
+                val title = item?.mediaMetadata?.title
+
+                if (playWhenReady && bufferingSince > 0) {
+                    val stuck = now - bufferingSince
+                    if (local && stuck > 4_000) {
+                        // a song on the phone opens in well under a second: 4 s "loading" means the player itself is hung
+                        rebuildPlayer("song '$title' loading for ${stuck / 1000} s")
+                    } else if (!local && stuck > 20_000) {
+                        // stuck "buffering" for 20 s on a live stream -> reconnect; if that didn't help either, the player is hung
+                        stallStrikes++
+                        if (stallStrikes >= 2) rebuildPlayer("station '$title' loading for ${stuck / 1000} s after a reconnect")
+                        else { AppLog.w("service", "loading for ${stuck / 1000} s -> reconnect"); bufferingSince = now; player.prepare() }
+                    }
                 }
+                // Safety net: the user wants playback but the player is parked in IDLE/ENDED with nothing scheduled -> restart it.
+                // (only for radio: a playlist that reached its end has simply finished)
+                if (wantPlay && count > 0 && isHttp &&
+                    (state == Player.STATE_IDLE || state == Player.STATE_ENDED) &&
+                    !handler.hasCallbacks(retryRun)
+                ) {
+                    AppLog.w("service", "watchdog: stopped while play wanted -> restarting")
+                    player.seekToDefaultPosition()
+                    player.prepare()
+                    player.playWhenReady = true
+                }
+            } catch (e: Exception) {
+                AppLog.w("service", "watchdog tick skipped: ${e.message}")
+            } finally {
+                handler.postDelayed(this, 2_000)
             }
-            // Safety net: the user wants playback but the player is parked in IDLE/ENDED with nothing scheduled -> restart it.
-            // (only for radio: a playlist that reached its end has simply finished)
-            if (wantPlay && player.mediaItemCount > 0 && player.currentMediaItem?.localConfiguration?.uri?.scheme?.startsWith("http") == true &&
-                (player.playbackState == Player.STATE_IDLE || player.playbackState == Player.STATE_ENDED) &&
-                !handler.hasCallbacks(retryRun)
-            ) {
-                AppLog.w("service", "watchdog: stopped while play wanted -> restarting")
-                player.seekToDefaultPosition()
-                player.prepare()
-                player.playWhenReady = true
-            }
-            handler.postDelayed(this, 2_000)
         }
     }
 
@@ -384,10 +401,11 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
-    /** Apply the saved HD setting to this audio session (creates the chain only if HD is on). */
+    /** Apply the saved HD setting to this audio session (creates the chain only if HD is on).
+     *  Runs off the main thread so building the effects never janks playback setup. */
     private fun refreshHd(id: Int) {
         val on = getSharedPreferences("fg", Context.MODE_PRIVATE).getBoolean("hdOn", false)
-        applyHd(id, on)
+        Thread { applyHd(id, on) }.start()
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
