@@ -42,6 +42,7 @@ import androidx.core.content.ContextCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Metadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
@@ -283,11 +284,27 @@ class MainActivity : Activity() {
         override fun onIsPlayingChanged(isPlaying: Boolean) = refreshPlayerUi()
         override fun onPlaybackStateChanged(playbackState: Int) = refreshPlayerUi()
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            icyTitle = ""   // the song title belongs to the previous station; clear it until the new one sends one
             refreshPlayerUi()
             // ⏮ / ⏭ (or the next track): bring the list to the station that's playing now.
             ui.postDelayed({ locate(switchTab = false) }, 150)
         }
         override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) = refreshPlayerUi()
+        // Shoutcast/Icecast "now playing": the stream's ICY StreamTitle (also HLS timed-metadata titles).
+        override fun onMetadata(metadata: Metadata) {
+            var found: String? = null
+            for (i in 0 until metadata.length()) {
+                val e = metadata.get(i)
+                val t = when (e) {
+                    is androidx.media3.extractor.metadata.icy.IcyInfo -> e.title
+                    is androidx.media3.extractor.metadata.id3.TextInformationFrame -> e.values.firstOrNull()
+                    else -> null
+                }
+                if (!t.isNullOrBlank()) found = t.trim()
+            }
+            AppLog.i("playlist", "stream metadata: ${if (found != null) "'$found'" else "(no title in ${metadata.length()} entries)"}")
+            if (found != null && found != icyTitle) { icyTitle = found; refreshPlayerUi() }
+        }
         override fun onPlayerError(error: PlaybackException) {
             AppLog.e("player", "error ${error.errorCodeName}: ${error.message}", error)
             setStatus(tr("RECONNECTING…", "RECONECTANDO…"))
@@ -322,7 +339,8 @@ class MainActivity : Activity() {
             if (st.votes > 0) "👍 ${st.votes}" else "",
             st.state
         ).filter { it.isNotEmpty() }.joinToString("  ·  ") else ""
-        val icy = if (now.isNotEmpty() && now != station) now else ""
+        val icy = if (icyTitle.isNotEmpty() && icyTitle != station) icyTitle
+                  else if (now.isNotEmpty() && now != station) now else ""
         // Big line = the song the station is playing now (from the stream's ICY/stream metadata), when it sends one.
         val songText = if (info != null) info.line() else if (icy.isNotEmpty()) "♪  $icy" else ""
         val stationText = if (station.isEmpty()) tr("FGRADIO — search a station or open your MP3s", "FGRADIO — busca una estación o abre tus MP3")
@@ -352,6 +370,7 @@ class MainActivity : Activity() {
     }
 
     private var songSizePx = 0f
+    private var icyTitle = ""   // latest "now playing" song from the stream's own metadata (empty if the station sends none)
     private var stId = ""; private var stNow: Station? = null
     private fun stationFor(id: String): Station? {
         if (id == stId) return stNow
