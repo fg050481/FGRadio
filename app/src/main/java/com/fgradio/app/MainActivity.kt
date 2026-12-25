@@ -42,6 +42,7 @@ import androidx.core.content.ContextCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Metadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
@@ -221,6 +222,19 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
+    // The on-screen ticker (clock, volume, progress) only matters while the screen shows the app.
+    // Running it every 500 ms in the background made getStreamVolume block for seconds on this ROM;
+    // stopping it there removes those freezes. Playback keeps going in the service regardless.
+    override fun onStart() {
+        super.onStart()
+        ui.removeCallbacks(ticker); ui.post(ticker)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        ui.removeCallbacks(ticker)
+    }
+
     // Back = send to background; the service keeps playing.
     @Suppress("OVERRIDE_DEPRECATION")
     override fun onBackPressed() {
@@ -270,11 +284,27 @@ class MainActivity : Activity() {
         override fun onIsPlayingChanged(isPlaying: Boolean) = refreshPlayerUi()
         override fun onPlaybackStateChanged(playbackState: Int) = refreshPlayerUi()
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            icyTitle = ""   // the song title belongs to the previous station; clear it until the new one sends one
             refreshPlayerUi()
             // ⏮ / ⏭ (or the next track): bring the list to the station that's playing now.
             ui.postDelayed({ locate(switchTab = false) }, 150)
         }
         override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) = refreshPlayerUi()
+        // Shoutcast/Icecast "now playing": the stream's ICY StreamTitle (also HLS timed-metadata titles).
+        override fun onMetadata(metadata: Metadata) {
+            var found: String? = null
+            for (i in 0 until metadata.length()) {
+                val e = metadata.get(i)
+                val t = when (e) {
+                    is androidx.media3.extractor.metadata.icy.IcyInfo -> e.title
+                    is androidx.media3.extractor.metadata.id3.TextInformationFrame -> e.values.firstOrNull()
+                    else -> null
+                }
+                if (!t.isNullOrBlank()) found = t.trim()
+            }
+            AppLog.i("playlist", "stream metadata: ${if (found != null) "'$found'" else "(no title in ${metadata.length()} entries)"}")
+            if (found != null && found != icyTitle) { icyTitle = found; refreshPlayerUi() }
+        }
         override fun onPlayerError(error: PlaybackException) {
             AppLog.e("player", "error ${error.errorCodeName}: ${error.message}", error)
             setStatus(tr("RECONNECTING…", "RECONECTANDO…"))
@@ -302,11 +332,20 @@ class MainActivity : Activity() {
         val local = uri != null && uri.scheme != "http" && uri.scheme != "https"
         // songs from the phone: "Artist – Title" + "Album (year) · genre · MP3 · 128 kbps · 44 kHz · stereo" + cover art (read from the file)
         val info = if (local) songInfoFor(uri.toString()) else null
-        val songText = if (info != null) info.line() else if (now.isNotEmpty() && now != station) now else ""
+        val st = if (!local && item != null) stationFor(item.mediaId) else null
+        // radio "now playing" detail line: bitrate · votes · state (shown when no live song title is coming through)
+        val radioDetail = if (st != null) listOf(
+            if (st.bitrate > 0) "${st.bitrate}k" else "",
+            if (st.votes > 0) "👍 ${st.votes}" else "",
+            st.state
+        ).filter { it.isNotEmpty() }.joinToString("  ·  ") else ""
+        val icy = if (icyTitle.isNotEmpty() && icyTitle != station) icyTitle
+                  else if (now.isNotEmpty() && now != station) now else ""
+        // Big line = the song the station is playing now (from the stream's ICY/stream metadata), when it sends one.
+        val songText = if (info != null) info.line() else if (icy.isNotEmpty()) "♪  $icy" else ""
         val stationText = if (station.isEmpty()) tr("FGRADIO — search a station or open your MP3s", "FGRADIO — busca una estación o abre tus MP3")
             else if (info != null && info.artist.isNotEmpty()) "${info.artist} – ${info.title.ifEmpty { station }}" else station
         // picture in the display: the song's cover, or the station's logo (small), or its flag when there's no logo
-        val st = if (!local && item != null) stationFor(item.mediaId) else null
         val art = info?.art ?: if (st != null) logoFor(st) else null
         val badge = if (art == null && item != null && !local) (st?.cc?.takeIf { it.length == 2 }?.let { flag(it) } ?: "📻") else null
         for (v in vizViews) { v.artFaint = info?.art != null; if (v.art !== art) v.art = art; if (v.badge != badge) v.badge = badge }
@@ -325,11 +364,13 @@ class MainActivity : Activity() {
                 Player.STATE_READY -> if (c.playWhenReady) tr("● PLAYING", "● REPRODUCIENDO") else tr("PAUSED", "PAUSA")
                 else -> if (item == null) tr("STOPPED", "DETENIDO") else if (c.playWhenReady) tr("RECONNECTING…", "RECONECTANDO…") else tr("STOPPED", "DETENIDO")
             } + (if (item != null && c.mediaItemCount > 1) "  ·  " + (if (item.localConfiguration?.uri?.scheme?.startsWith("http") == false) "♪ " else "") + position(c) else "")
+              + (if (radioDetail.isNotEmpty()) "  ·  $radioDetail" else "")
         )
         adapter.notifyDataSetChanged()
     }
 
     private var songSizePx = 0f
+    private var icyTitle = ""   // latest "now playing" song from the stream's own metadata (empty if the station sends none)
     private var stId = ""; private var stNow: Station? = null
     private fun stationFor(id: String): Station? {
         if (id == stId) return stNow
@@ -526,6 +567,25 @@ class MainActivity : Activity() {
         c.play()
     }
 
+    /**
+     * ⏮ / ⏭ from the app: the station next to the one playing IN THE LIST AS IT IS NOW. The player's own queue is a copy
+     * made when playback started; the list changes after that (new stations found, refreshed), so its "next" drifted away
+     * from the list on screen. Songs (MP3) keep the player's own order (shuffle / repeat).
+     */
+    private fun stepStation(dir: Int) {
+        val c = controller ?: return
+        val id = c.currentMediaItem?.mediaId
+        val list = when (playingTab) { 0 -> radio; 1 -> favs; 2 -> files; else -> urls }
+        val i = if (id == null) -1 else list.indexOfFirst { it.id == id }
+        if (i < 0 || list[i].local || list.size < 2) {
+            if (dir > 0) skipNext(c) else if (c.mediaItemCount > 0) c.seekToPreviousMediaItem()
+            return
+        }
+        val j = Math.floorMod(i + dir, list.size)
+        AppLog.i("player", "${if (dir > 0) "next" else "previous"} in the list on screen: ${list[j].title} (${j + 1}/${list.size}, was ${i + 1})")
+        playList(list, j)
+    }
+
     /** Next station: wraps around at the end and always leaves the player prepared and playing. */
     private fun skipNext(c: MediaController) {
         if (c.mediaItemCount == 0) return
@@ -597,7 +657,8 @@ class MainActivity : Activity() {
                     o.optString("stationuuid"), o.optString("name").trim().ifEmpty { tr("Unnamed", "Sin nombre") }, url,
                     o.optString("country"), o.optString("countrycode"), o.optInt("bitrate"),
                     o.optString("tags").split(",").map { it.trim() }.filter { it.isNotEmpty() }.take(8).joinToString(", "),
-                    false, o.optString("state").trim(), popularity(o), o.optString("favicon").trim()
+                    false, o.optString("state").trim(), popularity(o), o.optString("favicon").trim(),
+                    votes = o.optInt("votes").coerceAtLeast(0)
                 ))
             }
         } catch (e: Exception) { }
@@ -628,7 +689,8 @@ class MainActivity : Activity() {
         // sort keys are worked out once per station (not on every comparison)
         class K(val f: StationDb.Found, val dead: Boolean, val tier: Int, val title: String)
         val keyed = list.map { K(it, prefs.getInt("dead_${it.s.id}", 0) >= 2, spokenTier(it.s), it.s.title.lowercase()) }
-        val sorted = keyed.sortedWith(compareBy<K>({ it.dead }, { it.tier }, { -it.f.s.pop }, { it.title })).map { it.f }
+        // Most popular on top always (directory clicks + votes), dead-twice streams sink to the bottom; title breaks ties.
+        val sorted = keyed.sortedWith(compareBy<K>({ it.dead }, { -it.f.s.pop }, { it.title })).map { it.f }
         radio = sorted.map { it.s }.toMutableList()
         newIds = if (lastRun > 0) list.filter { it.at >= lastRun }.mapTo(HashSet()) { it.s.id } else emptySet()
         updateFilterBar()
@@ -639,6 +701,36 @@ class MainActivity : Activity() {
             else tr("Nothing saved yet for this selection — tap ↻ to discover stations.", "Aún no hay nada guardado aquí — toca ↻ para descubrir estaciones.")
         }
         adapter.notifyDataSetChanged(); treeAdapter.rebuild()
+    }
+
+    /** ✕ button: empty the search box and remove any genre filter, then show the full list for the region again. */
+    private fun clearSearch() {
+        val hadGenre = genre != null
+        search.setText("")
+        if (hadGenre) { genre = null; prefs.edit().putString("genre", "").apply(); buildGenres() }
+        showFromDb()
+        if (hadGenre) autoFetch()
+        hideKeyboard()
+    }
+
+    private var lastRandomId = ""
+    /** 🎲 button: play a random radio station, different from the previous random pick. */
+    private fun playRandom() {
+        if (tab != 0) selectTab(0)
+        if (radio.isEmpty()) showFromDb()
+        val pool = radio
+        if (pool.isEmpty()) {
+            msg.visibility = View.VISIBLE
+            msg.text = tr("No stations here yet — tap ↻ to discover some first.", "Aún no hay estaciones aquí — toca ↻ para descubrir algunas.")
+            return
+        }
+        // avoid repeating the last one, unless there is only a single station to choose from
+        val choices = if (pool.size > 1) pool.filter { it.id != lastRandomId } else pool
+        val pick = choices[(Math.random() * choices.size).toInt().coerceIn(0, choices.size - 1)]
+        lastRandomId = pick.id
+        val idx = pool.indexOfFirst { it.id == pick.id }.coerceAtLeast(0)
+        AppLog.i("random", "random station: ${pick.title} (${idx + 1}/${pool.size})")
+        playList(pool, idx)
     }
 
     private fun updateFilterBar() {
@@ -986,12 +1078,12 @@ class MainActivity : Activity() {
             text = label; contentDescription = label; gravity = Gravity.CENTER; setTextColor(th.txt)
             background = bg(th.btn, 10, th.edge); isClickable = true; setOnClickListener { f() }
         }.also { ctrl.addView(it, lp(0, dp(40), 1f, 3, 6, 3)) }
-        cb(IconKey.PREV, "⏮") { controller?.let { if (it.mediaItemCount > 0) it.seekToPreviousMediaItem() } }
+        cb(IconKey.PREV, "⏮") { stepStation(-1) }
         playBtn = cb(IconKey.PLAY, "▶") { playOnly() }
         playBtn.setTextColor(th.led)
         pauseBtn = cb(IconKey.PAUSE, "⏸") { controller?.pause() }
         cb(IconKey.STOP, "⏹") { controller?.stop() }
-        cb(IconKey.NEXT, "⏭") { controller?.let { skipNext(it) } }
+        cb(IconKey.NEXT, "⏭") { stepStation(1) }
         try { Skins.byId(skin).styleControls(this, ctrl, playBtn) } catch (t: Throwable) { AppLog.e("skin", "styleControls failed", t) }
         keyLit = playBtn.currentTextColor; keyDim = pauseBtn.currentTextColor
         card.addView(ctrl)
@@ -1046,9 +1138,14 @@ class MainActivity : Activity() {
             })
         }
         searchRow.addView(search, lp(0, dp(44), 1f))
-        searchRow.addView(button(tr("SEARCH", "BUSCAR"), 12f) { showFromDb(); hideKeyboard() }, lp(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44), 0f, 6))
+        // small SEARCH button, right next to the (wide) search box
+        searchRow.addView(button(tr("SEARCH", "BUSCAR"), 10f) { showFromDb(); hideKeyboard() }, lp(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44), 0f, 5))
+        // ✕ empties the search box and drops the genre filter, so the whole list for this region shows again
+        searchRow.addView(button("✕", 15f) { clearSearch() }, lp(dp(40), dp(44), 0f, 5))
+        // 🎲 plays a random station (different each time)
+        searchRow.addView(button("🎲", 16f) { playRandom() }, lp(dp(44), dp(44), 0f, 5))
         refreshBtn = button("↻", 20f) { loadStations() }
-        searchRow.addView(refreshBtn, lp(dp(46), dp(44), 0f, 6))
+        searchRow.addView(refreshBtn, lp(dp(44), dp(44), 0f, 5))
         pane.addView(searchRow)
 
         // one scrolling line: countries · | · genres (saves a row for the station list)
@@ -1220,7 +1317,7 @@ class MainActivity : Activity() {
     /** Keeps the bar in step with the phone's volume buttons too. */
     private fun syncVolume() {
         if (!::volSeek.isInitialized || volDragging) return
-        val v = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+        val v = try { audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) } catch (t: Throwable) { return }
         if (volSeek.progress != v) volSeek.progress = v
         volLabel.text = "${v * 100 / volSeek.max.coerceAtLeast(1)}%"
     }
@@ -1235,6 +1332,19 @@ class MainActivity : Activity() {
             return
         }
         if (switchTab && tab != playingTab && (tab >= 4 || shown().none { it.id == id })) selectTab(playingTab)
+        // The pin always finds what's playing, wherever you are: if it's a radio station that this list
+        // isn't showing (you moved to another country, genre or search), jump to its own country and drop
+        // the filters so it appears.
+        if (switchTab && playingTab == 0 && tab == 0 && shown().none { it.id == id }) {
+            val st = StationDb.all().firstOrNull { it.s.id == id }?.s
+            if (st != null) {
+                val key = QUICK.map { it.first }.firstOrNull { it.isNotEmpty() && matchesRegion(st, it) } ?: ""
+                if (cc != key) { cc = key; prefs.edit().putString("cc", cc).apply() }
+                if (genre != null) { genre = null; prefs.edit().putString("genre", "").apply() }
+                if (search.text.isNotEmpty()) search.setText("")
+                buildChips(); buildGenres(); showFromDb()
+            }
+        }
         if (tab == 5) {
             val i = treeAdapter.reveal(id)
             if (i >= 0) treeList.smoothScrollToPositionFromTop(i, dp(40), 250)
@@ -1242,7 +1352,7 @@ class MainActivity : Activity() {
         }
         if (tab >= 4) return
         val i = shown().indexOfFirst { it.id == id }
-        if (i >= 0) listView.smoothScrollToPositionFromTop(i, dp(40), 250)
+        if (i >= 0) { val at = i; ui.post { listView.smoothScrollToPositionFromTop(at, dp(40), 250) } }
         else if (switchTab) Toast.makeText(this, tr("This station isn't in this list", "Esta estación no está en esta lista"), Toast.LENGTH_SHORT).show()
     }
 
@@ -1295,10 +1405,10 @@ class MainActivity : Activity() {
         vizViews.add(cv)
         box.addView(cv, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(110), 0f, 0, 0, 0, 10))
         val row = LinearLayout(this)
-        row.addView(button("⏮", 34f) { controller?.let { if (it.mediaItemCount > 0) it.seekToPreviousMediaItem() } }, lp(0, dp(84), 1f, 0, 0, 4))
+        row.addView(button("⏮", 34f) { stepStation(-1) }, lp(0, dp(84), 1f, 0, 0, 4))
         carPlay = button(if (controller?.isPlaying == true) "⏸" else "▶", 38f) { togglePlay() }.apply { setTextColor(th.led) }
         row.addView(carPlay, lp(0, dp(84), 1.4f, 4, 0, 4))
-        row.addView(button("⏭", 34f) { controller?.let { skipNext(it) } }, lp(0, dp(84), 1f, 4))
+        row.addView(button("⏭", 34f) { stepStation(1) }, lp(0, dp(84), 1f, 4))
         box.addView(row)
         d.setContentView(box)
         d.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -1454,15 +1564,25 @@ class MainActivity : Activity() {
         if (genre == null) scrollToChip(chipsScroll, chipsRow, QUICK.indexOfFirst { it.first == cc }.coerceAtLeast(0))
         for ((code, name) in QUICK) {
             val on = code == cc
-            chipsRow.addView(tv(name, 12f, if (on) Color.WHITE else th.txt).apply {
+            val count = StationDb.countFor(code, null) // stations saved for this country (all genres)
+            val chip = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
                 background = bg(if (on) th.led2 else th.lcd, 16, if (on) th.led else th.edge)
-                setPadding(dp(12), dp(7), dp(12), dp(7))
+                setPadding(dp(12), dp(5), dp(12), dp(5))
+                isClickable = true
                 setOnClickListener {
                     cc = code; prefs.edit().putString("cc", cc).apply(); buildChips()
                     showFromDb()
                     autoFetch() // new region: fetch its first stations right away
                 }
-            }, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 0, 6))
+                addView(tv(name, 12f, if (on) Color.WHITE else th.txt))
+                // station total under the name, in small type
+                addView(tv(if (count > 0) count.toString() else "–", 9f, if (on) Color.WHITE else th.mut).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                })
+            }
+            chipsRow.addView(chip, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 0, 6))
         }
     }
 
@@ -1683,6 +1803,15 @@ class MainActivity : Activity() {
             presetIdx = -1; saveEq(e); buildEq()
         }, lp(0, dp(42), 1f, 3))
         eqPane.addView(head, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f, 0, 0, 0, 8))
+        // HD Enhance (POC): optional layer on top of your current sound; OFF creates nothing (no perf impact).
+        val hdOn = prefs.getBoolean("hdOn", false)
+        eqPane.addView(button(if (hdOn) "✨ HD ENHANCE: ON" else "✨ HD ENHANCE: OFF", 13f) {
+            val n = !prefs.getBoolean("hdOn", false); prefs.edit().putBoolean("hdOn", n).apply()
+            val id = PlaybackService.audioSessionId
+            Thread { PlaybackService.applyHd(id, n) }.start()   // build/tear down effects off the UI thread
+            buildEq()
+        }, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(44), 0f, 0, 0, 0, 4))
+        eqPane.addView(tv(tr("Keeps your current sound and adds loudness, fuller bass, wider stereo and extra clarity. Turn off for the original.", "Mantiene tu sonido actual y agrega volumen, más graves, estéreo más amplio y más claridad. Apágalo para el original."), 11f, th.mut).apply { setPadding(dp(4), 0, dp(4), dp(8)) })
         for (b in 0 until e.numberOfBands.toInt()) {
             val hz = e.getCenterFreq(b.toShort()) / 1000
             val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
@@ -1743,7 +1872,7 @@ class MainActivity : Activity() {
             row.addView(cell, lp(dp(42), dp(38)))
             val col = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
             col.addView(tv(s.title, 15f, if (current) th.led else th.txt).apply { isSingleLine = true; ellipsize = TextUtils.TruncateAt.END })
-            val sub = (if (tab == 0 && isNewStation(s.id)) "🆕 " else "") + (if (s.country.isNotEmpty()) s.country else "") + (if (s.bitrate > 0) " · ${s.bitrate}k" else "") + (if (s.tags.isNotEmpty()) " · ${s.tags}" else "")
+            val sub = (if (tab == 0 && isNewStation(s.id)) "🆕 " else "") + (if (s.country.isNotEmpty()) s.country else "") + (if (s.bitrate > 0) " · ${s.bitrate}k" else "") + (if (s.votes > 0) " · 👍${s.votes}" else "") + (if (s.tags.isNotEmpty()) " · ${s.tags}" else "")
             col.addView(tv(sub, 11f, th.mut).apply { isSingleLine = true; ellipsize = TextUtils.TruncateAt.END })
             row.addView(col, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             val delTab = tab == 2 || tab == 3

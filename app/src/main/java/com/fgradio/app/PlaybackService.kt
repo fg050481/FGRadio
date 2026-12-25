@@ -1,7 +1,14 @@
 package com.fgradio.app
 
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
+import android.media.audiofx.BassBoost
+import android.media.audiofx.DynamicsProcessing
 import android.media.audiofx.Equalizer
+import android.media.audiofx.LoudnessEnhancer
+import android.media.audiofx.Virtualizer
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -30,6 +37,55 @@ class PlaybackService : MediaSessionService() {
     companion object {
         @Volatile var audioSessionId: Int = 0
         @Volatile var equalizer: Equalizer? = null
+
+        // --- HD Enhance (optional). Nothing is created unless HD is ON, so OFF = zero overhead. ---
+        @Volatile var loudness: LoudnessEnhancer? = null
+        @Volatile var bass: BassBoost? = null
+        @Volatile var virt: Virtualizer? = null
+        @Volatile var dynamics: DynamicsProcessing? = null
+
+        fun releaseHd() {
+            try { loudness?.release() } catch (e: Exception) {}
+            try { bass?.release() } catch (e: Exception) {}
+            try { virt?.release() } catch (e: Exception) {}
+            try { dynamics?.release() } catch (e: Exception) {}
+            loudness = null; bass = null; virt = null; dynamics = null
+        }
+
+        /** Build (on) or tear down (off) the HD effect chain on the given audio session. Safe to call anytime.
+         *  Synchronized so a UI toggle and a service callback can't race; call it off the main thread. */
+        @Synchronized
+        fun applyHd(id: Int, on: Boolean) {
+            releaseHd()
+            if (!on || id == 0) return
+            // These run in the device audio DSP, so they add negligible CPU/battery when enabled.
+            try { LoudnessEnhancer(id).apply { setTargetGain(500); enabled = true }.also { loudness = it } } catch (e: Exception) {}
+            try { BassBoost(0, id).apply { if (strengthSupported) setStrength(450); enabled = true }.also { bass = it } } catch (e: Exception) {}
+            try { Virtualizer(0, id).apply { if (strengthSupported) setStrength(500); enabled = true }.also { virt = it } } catch (e: Exception) {}
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                try {
+                    val ch = 2
+                    val cfg = DynamicsProcessing.Config.Builder(
+                        DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION, ch,
+                        false, 0,   // no pre-EQ
+                        false, 0,   // no multiband compressor (keep it light)
+                        true, 2,    // post-EQ: 2 bands (low pass-through + high-shelf for "air")
+                        true        // limiter (clean loudness, no clipping)
+                    ).build()
+                    val dp = DynamicsProcessing(0, id, cfg)
+                    for (c in 0 until ch) {
+                        val lo = dp.getPostEqBandByChannelIndex(c, 0); lo.setEnabled(true); lo.setCutoffFrequency(6000f); lo.setGain(0f)
+                        dp.setPostEqBandByChannelIndex(c, 0, lo)
+                        val hi = dp.getPostEqBandByChannelIndex(c, 1); hi.setEnabled(true); hi.setCutoffFrequency(6000f); hi.setGain(4.5f)
+                        dp.setPostEqBandByChannelIndex(c, 1, hi)
+                        val lim = dp.getLimiterByChannelIndex(c); lim.setEnabled(true); lim.setThreshold(-1f); lim.setRatio(8f); lim.setPostGain(0f)
+                        dp.setLimiterByChannelIndex(c, lim)
+                    }
+                    dp.enabled = true
+                    dynamics = dp
+                } catch (e: Exception) { dynamics = null }
+            }
+        }
         /** True while a station is starting or re-buffering: logo downloads wait so the stream gets the bandwidth. */
         @Volatile var loadingAudio = false
         /** A newly chosen station that gives no audio within this time (while online) is skipped. */
@@ -43,6 +99,11 @@ class PlaybackService : MediaSessionService() {
     private var bufferingSince = 0L
     /** True while the user wants sound (last explicit play/pause was "play"); survives station changes and errors. */
     private var wantPlay = false
+    // Cheap snapshot of the player, kept up to date from its callbacks, so the 2 s watchdog never has to call
+    // player.currentMediaItem / getPlaybackState — those walk the (huge) media timeline and were freezing the UI thread.
+    private var curItem: MediaItem? = null
+    private var curState: Int = Player.STATE_IDLE
+    private var curPwr = false
     private var lastIgnoredPause = 0L
     /** When the current station was chosen and whether it has played yet (a dead stream never reaches READY). */
     private var itemStartedAt = 0L
@@ -85,32 +146,46 @@ class PlaybackService : MediaSessionService() {
 
     private val watchdog = object : Runnable {
         override fun run() {
-            val now = SystemClock.elapsedRealtime()
-            val local = player.currentMediaItem?.localConfiguration?.uri?.scheme?.startsWith("http") == false
-            if (player.playWhenReady && bufferingSince > 0) {
-                val stuck = now - bufferingSince
-                if (local && stuck > 4_000) {
-                    // a song on the phone opens in well under a second: 4 s "loading" means the player itself is hung
-                    rebuildPlayer("song '${player.currentMediaItem?.mediaMetadata?.title}' loading for ${stuck / 1000} s")
-                } else if (!local && stuck > 20_000) {
-                    // stuck "buffering" for 20 s on a live stream -> reconnect; if that didn't help either, the player is hung
-                    stallStrikes++
-                    if (stallStrikes >= 2) rebuildPlayer("station '${player.currentMediaItem?.mediaMetadata?.title}' loading for ${stuck / 1000} s after a reconnect")
-                    else { AppLog.w("service", "loading for ${stuck / 1000} s -> reconnect"); bufferingSince = now; player.prepare() }
+            try {
+                // Nothing to watch while the user isn't asking for sound (stopped/paused): skip all work.
+                // This alone stops the background freezes, since the tick did heavy player reads every 2 s.
+                if (!wantPlay) return
+                // Use the cached snapshot (updated from player callbacks) — never the timeline-walking getters.
+                val now = SystemClock.elapsedRealtime()
+                val item = curItem
+                val scheme = item?.localConfiguration?.uri?.scheme
+                val isHttp = scheme?.startsWith("http") == true
+                val local = scheme != null && !isHttp
+                val title = item?.mediaMetadata?.title
+
+                if (curPwr && bufferingSince > 0) {
+                    val stuck = now - bufferingSince
+                    if (local && stuck > 4_000) {
+                        // a song on the phone opens in well under a second: 4 s "loading" means the player itself is hung
+                        rebuildPlayer("song '$title' loading for ${stuck / 1000} s")
+                    } else if (!local && stuck > 20_000) {
+                        // stuck "buffering" for 20 s on a live stream -> reconnect; if that didn't help either, the player is hung
+                        stallStrikes++
+                        if (stallStrikes >= 2) rebuildPlayer("station '$title' loading for ${stuck / 1000} s after a reconnect")
+                        else { AppLog.w("service", "loading for ${stuck / 1000} s -> reconnect"); bufferingSince = now; player.prepare() }
+                    }
                 }
+                // Safety net: the user wants playback but the player is parked in IDLE/ENDED with nothing scheduled -> restart it.
+                // (only for radio: a playlist that reached its end has simply finished)
+                if (isHttp && item != null &&
+                    (curState == Player.STATE_IDLE || curState == Player.STATE_ENDED) &&
+                    !handler.hasCallbacks(retryRun)
+                ) {
+                    AppLog.w("service", "watchdog: stopped while play wanted -> restarting")
+                    player.seekToDefaultPosition()
+                    player.prepare()
+                    player.playWhenReady = true
+                }
+            } catch (e: Exception) {
+                AppLog.w("service", "watchdog tick skipped: ${e.message}")
+            } finally {
+                handler.postDelayed(this, 2_000)
             }
-            // Safety net: the user wants playback but the player is parked in IDLE/ENDED with nothing scheduled -> restart it.
-            // (only for radio: a playlist that reached its end has simply finished)
-            if (wantPlay && player.mediaItemCount > 0 && player.currentMediaItem?.localConfiguration?.uri?.scheme?.startsWith("http") == true &&
-                (player.playbackState == Player.STATE_IDLE || player.playbackState == Player.STATE_ENDED) &&
-                !handler.hasCallbacks(retryRun)
-            ) {
-                AppLog.w("service", "watchdog: stopped while play wanted -> restarting")
-                player.seekToDefaultPosition()
-                player.prepare()
-                player.playWhenReady = true
-            }
-            handler.postDelayed(this, 2_000)
         }
     }
 
@@ -123,8 +198,9 @@ class PlaybackService : MediaSessionService() {
         player.addListener(listener)
         audioSessionId = player.audioSessionId
         setupEq(audioSessionId)
+        refreshHd(audioSessionId)
 
-        session = MediaSession.Builder(this, player).setCallback(object : MediaSession.Callback {
+        session = MediaSession.Builder(this, player).setSessionActivity(openAppIntent()).setCallback(object : MediaSession.Callback {
             override fun onPlayerCommandRequest(session: MediaSession, controller: MediaSession.ControllerInfo, playerCommand: Int): Int {
                 // Only the app's own screen carries the "fg_ui" hint. Bluetooth / car buttons can arrive under our own
                 // package name (the system passes them through our media session), so the package name can't be trusted.
@@ -143,6 +219,14 @@ class PlaybackService : MediaSessionService() {
                         AppLog.w("service", "ignored play/pause from ${controller.packageName} while loading (state=${player.playbackState})")
                         return androidx.media3.session.SessionResult.RESULT_INFO_SKIPPED
                     }
+                }
+                // STOP is the one command that really means stop: drop the "play wanted" intent and cancel any
+                // pending reconnect, so the watchdog / retry / dead-stream logic doesn't start it up again.
+                // Everything else (errors, dead streams, buffering) still keeps trying, which the user likes.
+                if (playerCommand == Player.COMMAND_STOP) {
+                    wantPlay = false
+                    handler.removeCallbacks(retryRun)
+                    handler.removeCallbacks(deadCheck)
                 }
                 return super.onPlayerCommandRequest(session, controller, playerCommand)
             }
@@ -197,6 +281,7 @@ class PlaybackService : MediaSessionService() {
             override fun onAudioSessionIdChanged(id: Int) {
                 audioSessionId = id
                 setupEq(id)
+                refreshHd(id)
             }
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
@@ -205,10 +290,12 @@ class PlaybackService : MediaSessionService() {
                 // car / headphones disconnected: that is a real stop, don't let the watchdog start it again on the phone speaker later
                 else if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY) wantPlay = false
                 else if (playWhenReady) wantPlay = true
+                curPwr = playWhenReady
                 AppLog.i("service", "playWhenReady=$playWhenReady reason=$reason wantPlay=$wantPlay")
             }
 
             override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
+                curItem = item   // cache for the watchdog (avoids the costly getCurrentMediaItem)
                 // Changing station (next/prev/auto): reset retries and make sure the new one actually starts.
                 errorRetries = 0
                 handler.removeCallbacks(retryRun)
@@ -224,6 +311,7 @@ class PlaybackService : MediaSessionService() {
             }
 
             override fun onPlaybackStateChanged(state: Int) {
+                curState = state   // cache for the watchdog (avoids getPlaybackState on the timeline)
                 AppLog.i("service", "state=$state")
                 bufferingSince = if (state == Player.STATE_BUFFERING) SystemClock.elapsedRealtime() else 0L
                 loadingAudio = state == Player.STATE_BUFFERING
@@ -286,10 +374,12 @@ class PlaybackService : MediaSessionService() {
         p.addListener(listener)
         p.shuffleModeEnabled = shuffle; p.repeatMode = repeat; p.volume = volume
         p.setMediaItems(items, index, pos)
+        curItem = items[index]; curState = Player.STATE_IDLE; curPwr = true
         bufferingSince = 0L; stallStrikes = 0; itemStartedAt = now; itemPlayed = false
         session?.player = p
         audioSessionId = p.audioSessionId
         setupEq(audioSessionId)
+        refreshHd(audioSessionId)
         wantPlay = true
         p.prepare()
         p.playWhenReady = true
@@ -319,6 +409,13 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    /** Apply the saved HD setting to this audio session (creates the chain only if HD is on).
+     *  Runs off the main thread so building the effects never janks playback setup. */
+    private fun refreshHd(id: Int) {
+        val on = getSharedPreferences("fg", Context.MODE_PRIVATE).getBoolean("hdOn", false)
+        Thread { applyHd(id, on) }.start()
+    }
+
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
 
     // Swiping the app away keeps the radio playing; if it is paused, shut the service down.
@@ -330,11 +427,20 @@ class PlaybackService : MediaSessionService() {
         handler.removeCallbacksAndMessages(null)
         try { equalizer?.release() } catch (e: Exception) { }
         equalizer = null
+        releaseHd()
         session?.run {
             player.release()
             release()
         }
         session = null
         super.onDestroy()
+    }
+
+    // Tapping the player in the notification area (or on the lock screen) brings the app back to the front.
+    private fun openAppIntent(): PendingIntent {
+        val open = Intent(this, MainActivity::class.java)
+            .setAction(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        return PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 }
