@@ -323,8 +323,8 @@ class MainActivity : Activity() {
             st.state
         ).filter { it.isNotEmpty() }.joinToString("  ·  ") else ""
         val icy = if (now.isNotEmpty() && now != station) now else ""
-        val songText = if (info != null) info.line()
-            else listOf(icy, radioDetail).filter { it.isNotEmpty() }.joinToString("  ·  ")
+        // Big line = the song the station is playing now (from the stream's ICY/stream metadata), when it sends one.
+        val songText = if (info != null) info.line() else if (icy.isNotEmpty()) "♪  $icy" else ""
         val stationText = if (station.isEmpty()) tr("FGRADIO — search a station or open your MP3s", "FGRADIO — busca una estación o abre tus MP3")
             else if (info != null && info.artist.isNotEmpty()) "${info.artist} – ${info.title.ifEmpty { station }}" else station
         // picture in the display: the song's cover, or the station's logo (small), or its flag when there's no logo
@@ -346,6 +346,7 @@ class MainActivity : Activity() {
                 Player.STATE_READY -> if (c.playWhenReady) tr("● PLAYING", "● REPRODUCIENDO") else tr("PAUSED", "PAUSA")
                 else -> if (item == null) tr("STOPPED", "DETENIDO") else if (c.playWhenReady) tr("RECONNECTING…", "RECONECTANDO…") else tr("STOPPED", "DETENIDO")
             } + (if (item != null && c.mediaItemCount > 1) "  ·  " + (if (item.localConfiguration?.uri?.scheme?.startsWith("http") == false) "♪ " else "") + position(c) else "")
+              + (if (radioDetail.isNotEmpty()) "  ·  $radioDetail" else "")
         )
         adapter.notifyDataSetChanged()
     }
